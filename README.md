@@ -2,6 +2,14 @@
 
 From a ticker to an M&A / LBO valuation model in Excel, with live formulas, and an interactive app to play with it.
 
+## Why Talanton
+
+I built Talanton after my first internship in corporate banking at Société Générale, where I spent two months working alongside the M&A teams. I saw how a valuation is built in practice: restating the published accounts, projecting the statements, running a DCF and comparables, then testing a leveraged buyout. Each step lives in an Excel file that someone assembles by hand, and the reasoning behind a figure is often hard to trace afterwards.
+
+I wanted to see whether that workflow could be made transparent and reproducible. Talanton starts from a ticker, fetches the public filings, puts them in bank format, and writes a workbook in which every figure is a live formula. Every assumption is visible, comes with a reason, and can be changed. The model also exists twice, in Python and in Excel, and the tests require both to agree, so the numbers can be trusted before they are debated.
+
+It is a learning project at the crossroads of corporate finance and programming, not a replacement for an analyst's judgment: the defaults are mechanical, and the analyst's work starts where they end.
+
 Talanton fetches the published accounts of a listed company, puts them in bank format, projects its three financial statements, values it by DCF and trading comparables, simulates its buyout by a fund (LBO), then writes everything into an Excel workbook where every figure is a formula: change one assumption and the model recalculates.
 
 The name comes from the Greek τάλαντον: the talent, both a unit of weight and a unit of money. To value is to weigh.
