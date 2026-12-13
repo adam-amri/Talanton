@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .. import __version__, config
 from ..data import DataError, EdgarClient, load_industries, suggest_peers
+from ..data.damodaran import REGIONS
 from ..engine import BASE, Inputs, collect, compute, compute_scenarios
 from ..excel import build_workbook
 from ..excel.evaluator import SpreadsheetModel, parse_ref
@@ -30,7 +31,7 @@ from ..excel.styles import THEMES
 from ..inputs import InputFileError, read_input_file, write_template
 from ..model import ModelConfig, Settings, load_config
 from ..restatement import RestatementError
-from .payload import build_payload
+from .payload import build_payload, merger_choice
 from .sheets import sheet_grid
 
 STATIC = Path(__file__).parent / "static"
@@ -70,13 +71,13 @@ class State:
         path.parent.mkdir(parents=True, exist_ok=True)
         write_template(path, example=True)
         data = path.read_bytes()
-        loaded = read_input_file(data, "talanton_example.xlsx")
+        loaded = read_input_file(data, "talanton_example.xlsx", self.cache)
         self.sources["example:AUR"] = Source("example:AUR", loaded.inputs.target.name, "Fictional, from an input file",
                                              loaded.inputs, ModelConfig(scenarios=loaded.scenarios),
                                              "5 invented companies, 6 invented deals")
 
     def add_file(self, data: bytes, name: str) -> Source:
-        loaded = read_input_file(data, name)
+        loaded = read_input_file(data, name, self.cache)
         sid = f"file:{secrets.token_hex(4)}"
         src = Source(sid, loaded.inputs.target.name, f"Input file {name}", loaded.inputs,
                      ModelConfig(scenarios=loaded.scenarios), f"{len(loaded.inputs.peers)} peer(s)")
@@ -115,19 +116,26 @@ class State:
                             bloomberg_formulas=bool(st.get("bloomberg", False)))
         settings.validate()
         inputs = src.inputs
-        if st.get("industry") and st["industry"] != (inputs.market.industry.name if inputs.market.industry else None):
-            table = load_industries(self.cache)
-            if st["industry"] not in table:
-                raise ValueError(f"Unknown sector {st['industry']!r}.")
+        current = inputs.market.industry
+        region = st.get("region") or (current.fallback_from or current.region if current else "US")
+        settings.region = region
+        settings.validate()
+        wanted = st.get("industry") or (current.name if current else None)
+        same = current is not None and wanted == current.name and region == (current.fallback_from or current.region)
+        if wanted and not same:
+            table = load_industries(self.cache, region)
+            if wanted not in table:
+                raise ValueError(f"Unknown sector {wanted!r}.")
             inputs = Inputs(**{**inputs.__dict__, "market": type(inputs.market)(**{**inputs.market.__dict__,
-                                                                                     "industry": table[st["industry"]]})})
+                                                                                     "industry": table[wanted]})})
         cfg = ModelConfig(base_cfg.overrides, settings, base_cfg.scenarios, base_cfg.origin)
         scenario = req.get("scenario") or BASE
         if scenario != BASE and scenario not in cfg.scenarios:
             scenario = BASE
         overrides = req.get("overrides") or {}
-        base = compute(inputs, cfg, scenario)
-        res = compute(inputs, cfg, scenario, overrides) if overrides else base
+        merger = merger_choice(inputs, req)
+        base = compute(inputs, cfg, scenario, merger=merger)
+        res = compute(inputs, cfg, scenario, overrides, merger=merger) if overrides else base
         every = compute_scenarios(inputs, cfg)
         if overrides:
             every[f"{scenario} + your changes"] = res
@@ -250,7 +258,7 @@ def make_handler(state: State):
                     return self._static(url.path[len("/static/"):])
                 if url.path == "/api/sources":
                     return self._json({"sources": state.describe(), "version": __version__,
-                                       "industries": list(load_industries(state.cache)), "themes": list(THEMES),
+                                       "industries": list(load_industries(state.cache)), "regions": list(REGIONS), "themes": list(THEMES),
                                        "keys": [{"name": v.name, "set": ok, "purpose": v.purpose}
                                                 for v, ok in config.status()]})
                 if url.path == "/api/sheet":
@@ -355,10 +363,16 @@ def serve(port: int = 8765, window: bool = False, open_browser: bool = True) -> 
             window = False
         else:
             threading.Thread(target=server.serve_forever, daemon=True).start()
-            webview.create_window("Talanton", url, width=1440, height=900, min_size=(900, 600))
-            webview.start()
-            server.shutdown()
-            return 0
+            try:
+                webview.create_window("Talanton", url, width=1440, height=900, min_size=(900, 600))
+                webview.start()
+            except Exception as exc:              # no GUI backend (e.g. missing system libraries)
+                print(f"The window could not open ({exc.__class__.__name__}: {exc}). Opening the browser instead.")
+                server.shutdown()
+                server, _ = make_server(port)
+            else:
+                server.shutdown()
+                return 0
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:

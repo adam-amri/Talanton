@@ -101,7 +101,11 @@ def _readme(wb: Workbook, example: bool) -> None:
         ("Expenses are entered as positive figures (D&A, capex, interest expense, tax, dividends, buybacks).", 1),
         ("Percentages as percentages (25.8%), or as decimals (0.258).", 1),
         ("Blue cells on a cream fill: data to type. Column A of the company sheets holds the line keys: do not edit it.", 1),
-        ("Every company of a file reports in the same currency: convert peers first if needed.", 1),
+        ("Each company is typed in its own currency. Companies in another currency than the valuation's are "
+         "converted with the rates of the 'Market' sheet: income statement and cash flows at the average rate, "
+         "balance sheet and share price at the closing rate.", 1),
+        ("Revenue can be built from drivers (volume x price) and costs split into variable and fixed: the margin then "
+         "moves with operating leverage. Or give a revenue growth and a margin (guidance): Talanton translates them.", 1),
         ("", None),
         ("What Talanton adds that a 10-K does not give", None),
         ("Precedent transactions (multiples paid for whole companies), pension deficit and equity investments in the "
@@ -110,7 +114,7 @@ def _readme(wb: Workbook, example: bool) -> None:
         ("", None),
         ("Checks made when the file is read", None),
         ("Each problem is reported with its sheet and cell: missing line, text instead of a number, dates out of order, "
-         "balance sheet out of balance, two currencies, unknown sector...", 1),
+         "balance sheet out of balance, missing exchange rate, unknown sector...", 1),
     ]
     if example:
         lines[:0] = [("This file is a worked example: five fictional companies, all figures invented. "
@@ -201,8 +205,23 @@ def _market(wb: Workbook, values: dict) -> None:
         r = S.FIRST_ROW + i
         ws.cell(r, 1, key).font = _font(MUTED, size=8)
         ws.cell(r, 2, label + (" ●" if required else "")).font = _font()
-        _input(ws.cell(r, 3), values.get(key), None if key == "source" else "0.00%")
+        _input(ws.cell(r, 3), values.get(key), None if key in S.TEXT_MARKET_KEYS else "0.00%")
         ws.cell(r, 4, hint).font = _font(MUTED, italic=True)
+    r = S.FIRST_ROW + len(S.MARKET_FIELDS) + 1
+    _band(ws, r, "Exchange rates (only if some companies report in another currency)", 4)
+    _header(ws, ["Key", "Currency", "Closing rate", "Average rate"], row=r + 1)
+    ws.cell(r + 1, 5, S.FX_HELP).font = _font(MUTED, italic=True)
+    rates = list((values.get("fx") or {}).items())
+    for k in range(max(len(rates), 4)):
+        row = r + 2 + k
+        ws.cell(row, 1, S.FX_KEY).font = _font(MUTED, size=8)
+        code, (closing, average) = rates[k] if k < len(rates) else (None, (None, None))
+        _input(ws.cell(row, 2), code)
+        _input(ws.cell(row, 3), closing, "0.0000")
+        _input(ws.cell(row, 4), average, "0.0000")
+    dv = DataValidation(type="list", formula1='"' + ",".join(S.CURRENCIES) + '"', allow_blank=True)
+    dv.add(f"B{r + 2}:B{r + 12}")
+    ws.add_data_validation(dv)
     _widths(ws, {"A": 20, "B": 46, "C": 16, "D": 60})
 
 
@@ -216,7 +235,11 @@ def _precedents(wb: Workbook, deals: list[dict]) -> None:
         d = deals[k] if k < len(deals) else {}
         for i, col in enumerate(S.PRECEDENT_COLUMNS, start=1):
             _input(ws.cell(S.FIRST_ROW + k, i), d.get(col.key), fmts.get(col.key))
-    _widths(ws, {"A": 14, "B": 30, "C": 30, "D": 16, "E": 16, "F": 16, "G": 60})
+    letter = get_column_letter([c.key for c in S.PRECEDENT_COLUMNS].index("currency") + 1)
+    dv = DataValidation(type="list", formula1='"' + ",".join(S.CURRENCIES) + '"', allow_blank=True)
+    dv.add(f"{letter}{S.FIRST_ROW}:{letter}{S.FIRST_ROW + 40}")
+    ws.add_data_validation(dv)
+    _widths(ws, {"A": 14, "B": 30, "C": 30, "D": 16, "E": 16, "F": 16, "G": 10, "H": 60})
 
 
 def _assumptions(wb: Workbook, values: dict) -> None:
@@ -232,8 +255,8 @@ def _assumptions(wb: Workbook, values: dict) -> None:
         span = S.MAX_YEARS if key in S.ANNUAL_KEYS else 1
         given = values.get(key)
         given = given if isinstance(given, list) else ([given] if given is not None else [])
-        fmt = FMT_M if key in ("distributions", "min_cash") else ('0.0"x"' if "multiple" in key or "leverage" in key
-                                                                  else FMT_PCT)
+        fmt = (FMT_M if key in ("distributions", "min_cash", "fixed_costs") else "0" if key == "fee_amortization_years"
+               else '0.0"x"' if "multiple" in key or "leverage" in key or key == "rcf_size" else FMT_PCT)
         for j in range(span):
             _input(ws.cell(r, 3 + j), given[j] if j < len(given) else None, fmt)
         r += 1

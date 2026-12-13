@@ -58,8 +58,9 @@ if [ -n "$UPDATE" ]; then
     echo "$(basename "$UPDATE") does not look like a Talanton update: nothing applied." >&2
     exit 1
   fi
-  rsync -a --delete --exclude .git --exclude .venv --exclude .env --exclude data_cache --exclude output \
-        --exclude '*.egg-info' --exclude __pycache__ --exclude .DS_Store "$SRC"/ "$REPO"/
+  # Leading slash: only the project's own folders are protected (examples/output is updated like the rest).
+  rsync -a --checksum --delete --exclude /.git --exclude /.venv --exclude /.env --exclude /data_cache --exclude /output \
+        --exclude '*.egg-info' --exclude __pycache__ --exclude .DS_Store --exclude .pytest_cache "$SRC"/ "$REPO"/
   rm -rf "$TMP"
   mv "$UPDATE" "$UPDATE.applied-$(date +%Y%m%d-%H%M%S)"
 fi
@@ -73,4 +74,7 @@ fi
 git commit --quiet -m "$MESSAGE"
 git push --quiet origin main
 echo "Published: $(git log -1 --format='%h %s')"
+if git diff --name-only HEAD~1 HEAD | grep -q '^pyproject.toml$'; then
+  echo "Dependencies changed: run 'bash scripts/setup.sh' once to update .venv."
+fi
 echo "https://github.com/adam-amri/Talanton"

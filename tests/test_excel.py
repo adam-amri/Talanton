@@ -36,7 +36,7 @@ def _check(res, folder):
 def test_workbook_structure(result, tmp_path):
     file, registry = _write(result, tmp_path)
     wb = load_workbook(file)
-    assert wb.sheetnames == list(SHEETS)
+    assert [s for s in wb.sheetnames if s != "Merger"] == list(SHEETS) and "Merger" in wb.sheetnames
     formulas = [c.value for ws in wb for row in ws.iter_rows() for c in row
                 if isinstance(c.value, str) and c.value.startswith("=")]
     assert len(formulas) > 800
@@ -138,3 +138,22 @@ def test_bloomberg_formulas_fall_back_on_the_recorded_price(inputs, tmp_path):
     assert load_workbook(file, data_only=True)["Assumptions"]["C6"].value == 15.59
     rec = reconcile(file, registry, res.checkpoints())
     assert rec.gaps == {} and rec.formula_errors == []
+
+
+def test_workbook_is_excel_compatible(result, inputs, tmp_path):
+    """Only functions Excel knows, no post-2010 function without its _xlfn. prefix, within Excel's limits."""
+    from talanton.checks import check_workbook
+    from talanton.inputs import read_input_file, write_template
+
+    file, _ = _write(result, tmp_path)
+    assert check_workbook(load_workbook(file)) == []
+    example = write_template(tmp_path / "example.xlsx", example=True)
+    assert check_workbook(load_workbook(example)) == []
+    res = compute(read_input_file(example).inputs)
+    wb, _ = build_workbook(res, date(2026, 12, 13))
+    assert check_workbook(wb) == []
+    from openpyxl import Workbook
+    bad = Workbook()
+    bad.active["A1"] = "=IFNA(B1,0)"
+    bad.active["A2"] = "=XLOOKUP(B1,C:C,D:D)"
+    assert len(check_workbook(bad)) == 2

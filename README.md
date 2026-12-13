@@ -26,44 +26,53 @@ Two examples ship with the repository and open in the interface with no network.
 
 ```
 MATTEL INC /DE/ (MAT), share price $15.59, enterprise value $6,245m
-  DCF, perpetual growth : $ 23.61 per share (WACC 7.50%, beta 1.03)
-  DCF, exit multiple    : $ 25.06 per share
+  DCF, perpetual growth : $ 17.56 per share (WACC 7.50%, beta 1.03)
+  DCF, exit multiple    : $ 20.11 per share
   Comps, median EV/EBITDA: $ 18.60 per share
-  LBO at a 30% premium: IRR 15.6%, MOIC 2.07x
-  Maximum price for a fund targeting a 20% IRR: $14.56 per share
+  LBO at a 30% premium: IRR 9.5%, MOIC 1.57x
+  Maximum price for a fund targeting a 20% IRR: $9.96 per share
 
   Scenario        DCF growth   DCF multiple   LBO IRR   Max price
-  base                23.61          25.06     15.6%       14.56
-  bull                28.00          29.29     21.1%       22.20
-  bear                19.57          21.15      9.7%        9.75
-  mezzanine           23.61          25.06     16.1%       15.87
+  base                17.56          20.11      9.5%        9.96
+  bull                25.68          27.42     18.4%       17.91
+  bear                 9.96          13.27     -3.0%        5.59
+  mezzanine           17.56          20.11      9.0%       11.12
 
-Reconciliation: 922 formulas recalculated without error, Excel = Python on 23 key figures.
+Reconciliation: 1041 formulas recalculated without error, Excel = Python on 30 key figures.
 ```
 
-Reading it: the maximum price a fund can pay for a 20% return ($14.56) is below the share price, so a buyout does not work at today's market conditions, while the DCF sits well above the price. The defaults behind that DCF are mechanical: the analyst's work starts on the Assumptions sheet.
+Reading it: the DCF, the comparables and the share price sit within about 15% of each other, but the maximum price a fund can pay for a 20% return ($9.96) is far below the share price: a buyout does not work at today's market conditions. The LBO IRR is net of a management incentive plan, and the debt schedule includes a revolving credit facility.
 
-**Aurore Plein Air (AUR)**, a fictional French outdoor-equipment company with four fictional peers and six fictional deals, typed in an input workbook (`examples/inputs/talanton_example.xlsx`). Every figure is invented, in euros, under IFRS. It is a deliberately rosy case, with fast growth, rising margins and falling debt, made to show what an input file looks like.
+**Aurore Plein Air (AUR)**, a fictional French outdoor-equipment company with four fictional peers (one reporting in pounds sterling) and six fictional deals, typed in an input workbook (`examples/inputs/talanton_example.xlsx`). Every figure is invented, in euros, under IFRS. The base case is meant to be credible: growth slows from 9% to 3%, prices follow inflation, fixed costs keep rising with reinvestment, and the cost of capital uses a European equity risk premium. The DCF lands 8% above the share price; a fund could not pay more than €33 for a 20% IRR.
 
-The workbooks produced are in `examples/output/`. Each has nine sheets:
+The workbooks produced are in `examples/output/`. Each has ten sheets:
 
 | Sheet | Content |
 |---|---|
 | Summary | Value per share by method (football field), LBO outcome, checks, data sources |
 | Assumptions | Every editable cell, in blue on a coloured fill, with the reason for each proposed value |
 | Historical | Five restated fiscal years and the last twelve months, with the source of each line |
-| Projections | Income statement, cash flows and balance sheet over six to ten fiscal years |
+| Projections | Revenue from volume and price, variable and fixed costs, income statement, cash flows and balance sheet over six to ten fiscal years |
 | DCF | Free cash flows, two terminal values, bridge to value per share |
 | Comps | Peer multiples, statistics, sector reference, implied value; precedent transactions when there are any |
-| LBO | Price, sources and uses, two-tranche debt schedule, IRR, maximum price for a target IRR |
+| LBO | Price, sources and uses, senior and subordinated debt, revolving credit facility, amortised financing fees, management incentive plan, net IRR, maximum price for a target IRR |
 | Sensitivities | Four cross tables, in formulas |
+| Merger | A peer buys the target: financing, purchase price allocation (intangibles, deferred tax, goodwill), reported and cash EPS accretion |
 | Checks | Consistency of the model, points of judgment, reconciliation with the Python engine |
 
 Colour conventions: blue for a hard-coded figure, black for a formula, green for a link to another sheet.
 
 ## Installation
 
-Python 3.11 or later. On macOS, the system's Python is 3.9: install a recent one first (`brew install python@3.12`).
+Python 3.11 or later. On macOS, the system's Python is 3.9. The setup script finds a recent Python (and installs 3.12 with Homebrew if there is none), creates `.venv`, installs Talanton and checks everything:
+
+```zsh
+bash scripts/setup.sh
+```
+
+`talanton doctor` runs the same checks at any time: Python version, packages, the engine on the worked example, Excel compatibility of the workbook, the SEC, Yahoo, FRED and Damodaran downloads, a Bloomberg Terminal if there is one, the window mode. Each failing line says what to do.
+
+By hand:
 
 ```zsh
 python3.12 -m venv .venv
@@ -88,7 +97,8 @@ The interface runs on your computer: a small local server computes the model, an
 - **Blocks.** Every view is a block: key figures, valuation range, assumptions, the workbook, cost of capital, value bridge, sensitivity tables, comparables, precedents, LBO returns, sources and uses, debt paydown, debt schedule, scenarios, Monte Carlo, merger, checks, data sources, the reason for every assumption. Drag a block by its title, resize it from its bottom-right corner, remove or duplicate it from its menu.
 - **Your own blocks.** Add as many as you want from *Add block*: a single figure of your choice, a custom chart (pick the series), a notes block for your thesis. Organise them in pages (double-click a page name to rename it). The layout is kept in the browser and can be exported and imported.
 - **The workbook, live.** The *Workbook* block shows the Excel model itself, computed by Talanton's own spreadsheet engine, with Excel's formats and colours. Click a cell to see its formula. Edit a blue assumption and every block recalculates. Edit any other cell to test an idea: the change is marked and goes into the exported workbook.
-- **Sliders and settings.** Growth, margin, cost of capital, LBO structure, projected years, beta method, sector, workbook colours. Double-click a label to reset it.
+- **Sliders and settings.** Volume and price growth, margin, fixed costs, cost of capital, LBO structure, projected years, beta method, sector and its region, workbook colours. Double-click a label to reset it.
+- **Getting started.** A four-step bar on top and a *How it works* panel (the ? button) explain the interface; hover a block title to see what it shows.
 - **Scenarios.** Switch between the base case and the scenarios of the config or of the input file. Your live changes come on top.
 - **Drop a file.** Drag an input workbook onto the page to value the company in it.
 - **Export.** The Excel workbook with your assumptions and cell edits, your changes as a config file, or the layout.
@@ -230,30 +240,27 @@ pytest
 
 - **Last twelve months (LTM)**: last fiscal year + current year to date - same period one year earlier.
 - **Adjusted EBITDA**: operating income + D&A + asset impairments + analyst adjustments.
-- **Projections**: year one starts from the pace and margin of the last twelve months, then converges to 2% growth and the three-year average margin.
-- **Cost of capital**: CAPM. Risk-free rate from FRED. Beta from a regression with Blume's adjustment, or, when its R² is below 0.15, the sector's unlevered beta re-levered at the company's own debt/equity.
+- **Projections**: revenue = volume x price. Prices follow expected inflation; volume carries the rest of the growth, from the pace of the last twelve months to 2% in the last year. Costs are split into a variable part (a % of revenue) and fixed costs (30% of LTM costs by default, growing with inflation), so the margin is a result: it widens when revenue outgrows fixed costs (operating leverage). Year one reproduces LTM EBITDA. A revenue growth or a margin given directly (guidance, scenario) is translated into these drivers.
+- **Cost of capital**: CAPM. Risk-free rate from FRED. Beta from a regression with Blume's adjustment, or, when its R² is below 0.15, the sector's unlevered beta re-levered at the company's own debt/equity. Sector references come from Damodaran's tables for the region you choose (US, Europe, Japan, emerging markets, global...).
+- **Currencies**: each company of an input workbook is typed in its own currency and converted to the reporting currency: income statement and cash flows at the average rate, balance sheet, share price and deal values at the closing rate.
 - **DCF**: free cash flows discounted at the WACC, mid-year convention, first year prorated, terminal value by perpetual growth and by exit multiple.
 - **Comparables**: EV/Revenue, EV/EBITDA, EV/EBIT, P/E on LTM figures; negative multiples and those above 40x are excluded.
 - **Precedent transactions**: EV/Revenue and EV/EBITDA paid in past deals (entered in an input workbook), applied to the target's LTM figures. Their multiples include a control premium.
 - **Leases**: under IFRS 16 rents are out of EBITDA, so lease liabilities count as debt; under US GAAP they stay out of net debt unless you include them.
 - **Dilution**: treasury stock method for options, at the share price for the DCF and at the offer price in the LBO.
-- **LBO**: buyout at a premium at the end of the current fiscal year; a senior tranche (SOFR + single-B spread by default) repaid by amortisation and cash sweep, an optional subordinated tranche with cash and PIK interest; sale at the end of the plan at the entry multiple. The maximum price for a target IRR comes from an exact formula.
-- **Monte Carlo**: independent normal shocks on growth, margin, WACC and perpetual growth; the standard deviations are your inputs.
-- **Merger**: pro forma EPS on LTM earnings, with stock and debt financing and pre-tax synergies.
+- **LBO**: buyout at a premium at the end of the current fiscal year; a senior tranche (SOFR + single-B spread by default) repaid by amortisation and cash sweep, an optional subordinated tranche with cash and PIK interest, a revolving credit facility drawn only when cash runs short (commitment fee on the undrawn part); transaction fees expensed, financing fees capitalised and amortised (tax-deductible); sale at the end of the plan at the entry multiple; a management incentive plan takes a share of the gain above a hurdle, and the fund's IRR is net of it. The maximum price for a target IRR still comes from an exact formula.
+- **Monte Carlo**: correlated normal shocks (Cholesky) on volume growth, margin, WACC and perpetual growth: by default strong demand comes with a better margin (+0.5) and a higher WACC with higher expected growth (+0.3). Standard deviations and correlations are your inputs.
+- **Merger**: pro forma EPS on LTM earnings, with stock and debt financing and pre-tax synergies; purchase price allocation (existing goodwill written off, a share of the excess price allocated to intangibles and amortised, deferred tax, new goodwill); reported and cash EPS; in the workbook as its own sheet.
 
-## Known limits of version 0.3
+## Known limits of version 0.4
 
-- No exchange-rate conversion: every company of an input workbook must report in the same currency.
 - Banks, insurers and real-estate companies are not covered (their accounts do not fit the model).
 - Peer suggestions come from coarse SEC industry codes and include micro-caps. Precedent transactions must be typed in: no free source publishes deal data.
-- The merger model has no purchase price allocation, and exists in the interface and the command line, not in the workbook.
-- LBO fees are expensed, there is no management package nor revolving credit, and options are valued at one average strike.
-- Sector references are Damodaran's US tables, also for European companies.
-- Not verified from this development environment, which has no direct internet access:
-  - the online download code runs only against a simulated network in the tests; the example data was read from the same sources (SEC, FRED, Yahoo, Damodaran) through a browser;
-  - the Alpha Vantage, Finnhub and Bloomberg providers were written from their documentation and never run against the real services;
-  - the workbook was recalculated with LibreOffice, not with Microsoft Excel;
-  - the `--window` mode (pywebview) was not run.
+- Volume and price are growth rates, not units and unit prices: a real driver model (stores x sales per store, subscribers x ARPU) is the next step.
+- The fixed share of costs (30%) is a default, not a measurement: set it from the company's cost structure.
+- Options are valued at one average strike; the merger works on last-twelve-month earnings, without integration costs.
+- Only US companies can be loaded online (SEC data); other companies go through an input workbook.
+- What the development environment could not run, and `talanton doctor` checks on your computer: the SEC, Yahoo, FRED and Damodaran downloads (the Europe tables in particular), Microsoft Excel itself (the workbook passes static Excel-compatibility checks and LibreOffice's recalculation), a real Bloomberg Terminal (the provider is tested against a stand-in that follows the Desktop API), the `--window` mode.
 
 ## Credits and disclaimer
 
@@ -261,4 +268,4 @@ Sector data: Aswath Damodaran, NYU Stern (https://pages.stern.nyu.edu/~adamodar/
 
 Educational project. Nothing produced by Talanton is investment advice, a forecast or a recommendation.
 
-Interface: GridStack (MIT) for the blocks, Plotly (MIT) for the charts, IBM Plex and Newsreader fonts (SIL Open Font License).
+Interface: GridStack (MIT) for the blocks, Plotly (MIT) for the charts, IBM Plex fonts (SIL Open Font License).

@@ -344,3 +344,80 @@ def test_env_file(tmp_path, monkeypatch):
     assert config.load_env(env) == ["FRED_API_KEY"]
     assert config.get(config.FRED) == "abc" and config.get(config.FINNHUB) == "from-environment"
     monkeypatch.delenv(config.FRED)
+
+
+def test_regional_sector_tables(tmp_path, monkeypatch):
+    """A non-US region falls back on the US table until downloaded; the Excel files are parsed by header name."""
+    import io
+
+    xlwt = pytest.importorskip("xlwt")
+    pytest.importorskip("xlrd")
+    from talanton.data import damodaran
+
+    europe = damodaran.load_industries(tmp_path, "europe")
+    rec = europe["Recreation"]
+    assert rec.region == "US" and rec.fallback_from == "Europe" and "not downloaded" in rec.source
+
+    def xls(header, rows, note="Date updated: January 2026"):
+        book = xlwt.Workbook()
+        ws = book.add_sheet("Industry Averages")
+        ws.write(0, 0, note)
+        for j, h in enumerate(header):
+            ws.write(7, j, h)
+        for i, row in enumerate(rows):
+            for j, v in enumerate(row):
+                ws.write(8 + i, j, v)
+        buf = io.BytesIO()
+        book.save(buf)
+        return buf.getvalue()
+
+    betas = xls(["Industry Name", "Number of firms", "Beta ", "D/E Ratio", "Effective Tax rate", "Unlevered beta",
+                 "Cash/Firm value", "Unlevered beta corrected for cash"],
+                [["Recreation", 41, 1.1, 0.35, 0.21, 0.86, 0.05, 0.9], ["Total Market", 9000, 1, 0.4, 0.2, 0.8, 0.1, 0.85]])
+    multiples = xls(["Industry Name", "Number of firms", "EV/EBITDAR&D", "EV/EBITDA", "EV/EBIT"],
+                    [["Recreation", 41, 9.5, 10.2, 15.1]])
+    pages = {"beta": betas, "vebitda": multiples}
+
+    class Response:
+        def __init__(self, content):
+            self.content = content
+
+    monkeypatch.setattr(damodaran, "http_get", lambda url, **kw: Response(pages["beta" if "/beta" in url else "vebitda"]))
+    table = damodaran.refresh(tmp_path, "Europe")
+    assert set(table) == {"Recreation"}
+    rec = damodaran.load_industries(tmp_path, "Europe")["Recreation"]
+    assert rec.region == "Europe" and rec.unlevered_beta_cash_corrected == 0.9 and rec.ev_ebitda == 10.2
+    assert rec.as_of == "January 2026" and not rec.fallback_from
+    with pytest.raises(ValueError, match="Unknown region"):
+        damodaran.load_industries(tmp_path, "Mars")
+
+
+def test_doctor_offline(tmp_path, monkeypatch):
+    from talanton.checks.doctor import FAIL, print_report, run_doctor
+
+    monkeypatch.chdir(tmp_path)
+    checks = run_doctor(online=False)
+    assert not [c for c in checks if c.status == FAIL]
+    assert {"Python", "Engine", "Excel compatibility"} <= {c.name for c in checks}
+    assert (tmp_path / "output" / "doctor_AUR_model.xlsx").exists()
+    assert print_report(checks) == 0
+
+
+def test_bloomberg_provider_against_a_fake_terminal(monkeypatch):
+    """The provider's request/response walk, on a stand-in following the Desktop API's shapes."""
+    import sys
+
+    from . import fake_blpapi
+    from talanton.data.bloomberg import BloombergProvider
+
+    monkeypatch.setitem(sys.modules, "blpapi", fake_blpapi)
+    bbg = BloombergProvider()
+    q = bbg.quote("MAT")
+    assert q.price == 18.42 and q.currency == "USD" and "PX_LAST" in q.source
+    assert bbg.beta("MAT") == (1.12, 1.08)
+    assert bbg.peers("MAT") == ["HAS", "JAKK"]                 # non-US listings are left out
+    history = bbg.monthly("MAT")
+    assert len(history) == 11 and history[0][1] == 16.0
+    from talanton.data import DataError
+    with pytest.raises(DataError, match="no price"):
+        bbg.quote("UNKNOWN")

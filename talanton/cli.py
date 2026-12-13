@@ -67,8 +67,12 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     template.add_argument("--example", action="store_true", help="five fictional companies, filled in")
 
     sub.add_parser("sources", help="show the data sources and which API keys are set")
+    doctor = sub.add_parser("doctor", help="check the installation and every data source on this computer")
+    doctor.add_argument("--offline", action="store_true", help="skip the online sources")
     industries = sub.add_parser("industries", help="list the sector references (Damodaran)")
     industries.add_argument("--refresh", action="store_true", help="download the current tables first")
+    industries.add_argument("--region", default="US",
+                            help="US (default), Europe, Japan, Emerging, Global, China, India")
     industries.add_argument("--cache", type=Path, default=Path("data_cache"))
     app = sub.add_parser("app", help="open the interactive interface")
     app.add_argument("--port", type=int, default=8765)
@@ -81,7 +85,7 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
 def _run(args) -> int:
     cfg = load_config(args.config)
     if args.input is not None:
-        loaded = read_input_file(args.input)
+        loaded = read_input_file(args.input, cache=getattr(args, "cache", None))
         inputs = loaded.inputs
         if loaded.scenarios and not cfg.scenarios:
             cfg.scenarios = loaded.scenarios
@@ -211,9 +215,13 @@ def _sources() -> int:
 
 
 def _industries(args) -> int:
-    table = damodaran.refresh(args.cache) if args.refresh else load_industries(args.cache)
-    as_of = next(iter(table.values())).as_of
-    print(f"Sector references, A. Damodaran (NYU Stern), data as of {as_of}\n")
+    table = damodaran.refresh(args.cache, args.region) if args.refresh else load_industries(args.cache, args.region)
+    first = next(iter(table.values()))
+    print(f"Sector references, A. Damodaran (NYU Stern), {first.region}, data as of {first.as_of}")
+    if first.fallback_from:
+        print(f"  The {first.fallback_from} table is not downloaded yet: the US table is shown. "
+              f"Run: talanton industries --refresh --region {first.fallback_from}")
+    print()
     print(f"  {'Industry':<40} {'Firms':>5} {'Unlev. beta':>11} {'EV/EBITDA':>9}")
     for i in table.values():
         beta = f"{i.unlevered_beta_cash_corrected:.2f}" if i.unlevered_beta_cash_corrected is not None else "n.a."
@@ -259,6 +267,10 @@ def main(argv: list[str] | None = None) -> int:
             return _template(args)
         if args.command == "industries":
             return _industries(args)
+        if args.command == "doctor":
+            from .checks.doctor import print_report, run_doctor
+            print("Talanton doctor: checking this installation...\n")
+            return print_report(run_doctor(online=not args.offline))
         return _app(args)
     except FAILURES as exc:
         print(f"\nStopped: {exc}", file=sys.stderr)

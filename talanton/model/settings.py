@@ -14,6 +14,7 @@ class Settings:
     history_years: int = 5           # fiscal years of published accounts shown
     beta_method: str = "auto"        # auto | regression | sector
     industry: str | None = None      # Damodaran industry name; None: deduced from the SIC code
+    region: str = "US"               # region of the sector references: US, Europe, Japan, Emerging, Global...
     include_leases: bool = False     # add operating lease liabilities to the EV bridge
     theme: str = "classic"           # workbook colours: classic | midnight | forest | slate
     theme_overrides: dict[str, str] = field(default_factory=dict)
@@ -24,6 +25,8 @@ class Settings:
             raise ValueError(f"settings.years must be between {MIN_YEARS} and {MAX_YEARS} (got {self.years}).")
         if not 2 <= self.history_years <= 10:
             raise ValueError(f"settings.history_years must be between 2 and 10 (got {self.history_years}).")
+        from ..data.damodaran import normalize_region
+        self.region = normalize_region(self.region)
         if self.beta_method not in BETA_METHODS:
             raise ValueError(f"settings.beta_method must be one of {', '.join(BETA_METHODS)} (got {self.beta_method!r}).")
 

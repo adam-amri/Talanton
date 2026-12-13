@@ -31,7 +31,9 @@ from pathlib import Path
 from .assumptions import Assumptions
 from .settings import Settings
 
-RESERVED = ("n", "notes")
+RESERVED = ("n", "notes", "base_revenue")
+# Results of the driver model that can still be set: they are translated into drivers.
+DERIVED = ("revenue_growth", "ebitda_margin")
 SECTIONS = ("settings", "theme", "scenarios")
 
 
@@ -56,6 +58,26 @@ def load_config(file: Path | None) -> ModelConfig:
         scenarios=scenarios, origin=Path(file).name)
 
 
+def _set_derived(a: Assumptions, key: str, value, origin: str) -> list[str]:
+    """Revenue growth or EBITDA margin given directly (guidance, scenario, app slider)."""
+    relative = isinstance(value, dict)
+    current = getattr(a, key)
+    if relative:
+        value = _relative(key, current, value)
+    values = [float(v) for v in value] if isinstance(value, list) else [float(value)] * a.n
+    if len(values) != a.n:
+        raise ValueError(f"{key}: {a.n} values expected, {len(values)} given.")
+    how = "moved from the default" if relative else "set"
+    if key == "revenue_growth":
+        a.set_revenue_growth(values)
+        a.notes["volume_growth"] = (f"Revenue growth {how} by {origin}; volume = (1 + growth) / (1 + price growth) - 1.")
+        return [key, "volume_growth"]
+    a.set_ebitda_margin(values)
+    a.notes["variable_cost_pct"] = (f"EBITDA margin {how} by {origin}; variable costs = 1 - margin - fixed costs / "
+                                    "revenue. Later changes to growth move the margin through operating leverage.")
+    return [key, "variable_cost_pct"]
+
+
 def _relative(key: str, current, change: dict):
     """Applies {shift = x} and/or {scale = y} to a number or to each value of a list."""
     unknown = set(change) - {"shift", "scale"}
@@ -71,9 +93,13 @@ def apply_overrides(assumptions: Assumptions, overrides: dict, origin: str = "th
     An annual assumption takes a list of `n` values or a single number (applied
     to every year). A table {shift = ..} / {scale = ..} moves the current value.
     """
-    known = {f.name for f in fields(assumptions)}
+    known = {f.name for f in fields(assumptions)} | set(DERIVED)
     changed = []
-    for key, value in overrides.items():
+    # A margin is applied last: it then holds whatever growth was set beside it.
+    for key, value in sorted(overrides.items(), key=lambda kv: kv[0] == "ebitda_margin"):
+        if key in DERIVED:
+            changed += _set_derived(assumptions, key, value, origin)
+            continue
         if key not in known or key in RESERVED:
             raise ValueError(f"Unknown assumption in {origin}: {key}")
         current = getattr(assumptions, key)

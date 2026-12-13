@@ -33,7 +33,9 @@ COMPANY_COLUMNS = (
            "Also the name of the company's own sheet. Letters, digits, dots and dashes."),
     Column("name", "Company name", True, "text"),
     Column("role", "Role", True, "choice", "Target (exactly one) or Peer."),
-    Column("currency", "Currency", True, "choice", "All companies of a file share one currency."),
+    Column("currency", "Currency", True, "choice",
+           "Currency of this company's accounts and share price. If it differs from the reporting currency, "
+           "give the exchange rate in the 'Market' sheet: Talanton converts the figures."),
     Column("accounting", "Accounting standard", False, "choice",
            "IFRS or US GAAP. Blank: US GAAP for USD, IFRS otherwise. Under IFRS 16, rents are out of EBITDA, "
            "so lease liabilities are counted as debt."),
@@ -107,7 +109,15 @@ MARKET_FIELDS = (
     ("loan_spread", "Leveraged-loan credit spread", False, "Single-B spread is a usual proxy."),
     ("inflation", "Long-term inflation expectation", False, "Shown next to the perpetual growth rate."),
     ("source", "Source of these rates", False, "Name and date of the source."),
+    ("reporting_currency", "Reporting currency of the valuation", False,
+     "Blank: the target's currency. Every other currency needs a rate in the table below."),
+    ("region", "Region of the sector references (Damodaran)", False,
+     "US, Europe, Japan, Emerging, Global, China, India. Blank: US."),
 )
+TEXT_MARKET_KEYS = ("source", "reporting_currency", "region")
+FX_KEY = "fx"                      # rows of the exchange-rate table: fx | currency | closing | average
+FX_HELP = ("1 unit of the currency = x units of the reporting currency. Closing rate (balance sheets, share prices, "
+           "deal values) at the price date; average rate (income statement, cash flows) over the period.")
 
 PRECEDENT_COLUMNS = (
     Column("date", "Announcement date", False, "date"),
@@ -116,17 +126,32 @@ PRECEDENT_COLUMNS = (
     Column("ev", "Enterprise value", True, "number", "At the offer price, in millions."),
     Column("revenue", "Target LTM revenue", False),
     Column("ebitda", "Target LTM EBITDA", False),
+    Column("currency", "Currency", False, "choice", "Blank: the reporting currency. Otherwise converted at the "
+                                                    "closing rate of the 'Market' sheet."),
     Column("source", "Source", False, "text", "Press release, merger document..."),
 )
 
 # Assumptions that can be set in the file; annual ones take one value per year.
-ANNUAL_KEYS = ("revenue_growth", "ebitda_margin", "da_pct", "capex_pct", "nwc_pct", "distributions")
-SCALAR_KEYS = ("terminal_growth", "exit_multiple", "specific_premium", "cost_of_debt", "acquisition_premium",
-               "senior_leverage", "senior_rate", "cash_sweep", "sub_leverage", "sub_rate", "sub_pik_rate",
-               "transaction_fees", "financing_fees", "exit_multiple_delta", "target_irr", "min_cash")
+# Drivers first: a revenue growth or a margin given further down is translated into drivers.
+ANNUAL_KEYS = ("volume_growth", "price_growth", "variable_cost_pct", "fixed_cost_growth", "revenue_growth",
+               "ebitda_margin", "da_pct", "capex_pct", "nwc_pct", "distributions")
+SCALAR_KEYS = ("fixed_costs", "terminal_growth", "exit_multiple", "specific_premium", "cost_of_debt",
+               "acquisition_premium", "senior_leverage", "senior_rate", "cash_sweep", "sub_leverage", "sub_rate",
+               "sub_pik_rate", "rcf_size", "rcf_fee", "transaction_fees", "financing_fees", "fee_amortization_years",
+               "exit_multiple_delta", "target_irr", "mip_share", "mip_hurdle", "min_cash")
 ASSUMPTION_HELP = {
-    "revenue_growth": "Revenue growth, per year (management guidance, your view...)",
-    "ebitda_margin": "EBITDA margin, per year",
+    "volume_growth": "Volume growth, per year (units, customers, stores...)",
+    "price_growth": "Price and mix growth, per year",
+    "variable_cost_pct": "Variable costs in % of revenue (materials, logistics...)",
+    "fixed_cost_growth": "Growth of fixed costs, per year",
+    "revenue_growth": "OR total revenue growth (guidance): the volume absorbs it",
+    "ebitda_margin": "OR EBITDA margin (guidance): the variable costs absorb it",
+    "fixed_costs": "Fixed costs of the base year, in millions (blank: 30% of LTM costs)",
+    "rcf_size": "LBO: revolving credit facility, x LTM EBITDA",
+    "rcf_fee": "LBO: commitment fee on the undrawn revolver",
+    "fee_amortization_years": "LBO: financing fees amortised over (years)",
+    "mip_share": "LBO: management plan, share of the gain above the hurdle",
+    "mip_hurdle": "LBO: hurdle return before managers share",
     "da_pct": "D&A in % of revenue",
     "capex_pct": "Capex in % of revenue",
     "nwc_pct": "Net working capital in % of revenue",

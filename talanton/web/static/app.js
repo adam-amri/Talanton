@@ -65,10 +65,10 @@ function plot(el, traces, layout = {}, opts = {}) {
     paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)",
     font: { family: "Plex Sans, sans-serif", size: 11.5, color: css("--ink-2") },
     margin: { l: 44, r: 14, t: 10, b: 30 }, showlegend: false, bargap: 0.32, bargroupgap: 0.08,
-    hoverlabel: { bgcolor: css("--surface"), bordercolor: rule, font: { family: "Plex Mono, monospace", size: 11.5, color: ink } },
+    hoverlabel: { bgcolor: css("--surface"), bordercolor: rule, font: { family: "Plex Sans, sans-serif", size: 12, color: ink } },
     xaxis: { showgrid: false, zeroline: false, linecolor: rule, tickcolor: rule, ticks: "", automargin: true, fixedrange: true },
     yaxis: { gridcolor: rule, zeroline: false, linecolor: rule, ticks: "", automargin: true, fixedrange: true,
-             tickfont: { family: "Plex Mono, monospace", size: 10.5, color: ink3 } },
+             tickfont: { family: "Plex Sans, sans-serif", size: 11, color: ink3 } },
     legend: { orientation: "h", x: 0, xanchor: "left", y: 1, yanchor: "bottom", font: { size: 11.5 }, bgcolor: "rgba(0,0,0,0)" },
   };
   const merged = deepMerge(base, layout);
@@ -131,9 +131,9 @@ B.football = {
       width: 0.46, customdata: rows.map((r) => [r.low, r.high]),
       hovertemplate: `%{y}<br>${sym()}%{customdata[0]:.2f} to ${sym()}%{customdata[1]:.2f}<extra></extra>`,
       text: rows.map((r) => `${F.n(r.low, 1)} – ${F.n(r.high, 1)}`), textposition: "outside", cliponaxis: false,
-      textfont: { family: "Plex Mono, monospace", size: 10.5, color: css("--ink-3") },
+      textfont: { family: "Plex Sans, sans-serif", size: 11, color: css("--ink-3") },
     }], {
-      margin: { l: 10, r: 70, t: 24, b: 28 }, xaxis: { showgrid: true, gridcolor: css("--rule"), tickprefix: sym(), tickfont: { family: "Plex Mono", size: 10.5, color: css("--ink-3") } },
+      margin: { l: 10, r: 70, t: 24, b: 28 }, xaxis: { showgrid: true, gridcolor: css("--rule"), tickprefix: sym(), tickfont: { family: "Plex Sans", size: 11, color: css("--ink-3") } },
       yaxis: { gridcolor: "rgba(0,0,0,0)", tickfont: { family: "Plex Sans", size: 11.5, color: css("--ink-2") } },
       shapes: [{ type: "line", x0: price, x1: price, y0: -0.6, y1: rows.length - 0.4, line: { color: css("--ink"), width: 1.5, dash: "dot" } }],
       annotations: [{ x: price, y: rows.length - 0.35, yanchor: "bottom", text: `Share price ${F.ps(price)}`, showarrow: false, font: { size: 11, color: css("--ink") } }],
@@ -168,6 +168,23 @@ B.margins = {
       { type: "scatter", mode: "lines+markers", name: "EBITDA margin", x, y: [...s.margin_h, ...s.margin_p], line: { color: c2, width: 2 }, marker: { size: 6 }, hovertemplate: "Margin %{x}: %{y:.1%}<extra></extra>" },
     ], { showlegend: true, margin: { t: 34 }, yaxis: { tickformat: ".0%" },
          shapes: [{ type: "line", x0: nh - 0.5, x1: nh - 0.5, yref: "paper", y0: 0, y1: 1, line: { color: css("--rule-2"), width: 1 } }] });
+  },
+};
+
+B.drivers = {
+  title: "Revenue and cost drivers", group: "Financials", w: 12, h: 5,
+  desc: "Revenue = volume x price; costs split into variable and fixed, so the margin follows operating leverage.",
+  render(body, d) {
+    const a = d.assumptions, p = d.projection, row = (k) => (p.rows.find((r) => r.key === k) || { values: [] }).values;
+    setSub(body, "blue in the workbook: change them in the Assumptions block or the Workbook");
+    const pct = (label, v, cls = "") => ({ cls, cells: [label, ...v.map((x) => F.pct(x))] });
+    body.replaceChildren(table(["", ...p.years], [
+      pct("Volume growth", a.volume_growth), pct("Price and mix growth", a.price_growth),
+      pct("Revenue growth", p.growth, "strong"),
+      pct("Variable costs, % of revenue", a.variable_cost_pct),
+      { cls: "", cells: ["Fixed costs", ...row("fixed_costs").map((x) => F.m(x, 1))] },
+      pct("Growth of fixed costs", a.fixed_cost_growth),
+      pct("EBITDA margin (result)", p.margin, "strong sep")]));
   },
 };
 
@@ -226,7 +243,7 @@ B.bridge = {
       y: [x.pv_fcf, pvtv, ev, -a.bridge, eq], connector: { line: { color: css("--rule-2"), width: 1 } },
       increasing: { marker: { color: c1 } }, decreasing: { marker: { color: c2 } }, totals: { marker: { color: css("--ink-2") } },
       text: [x.pv_fcf, pvtv, ev, -a.bridge, eq].map((v) => F.m(v)), textposition: "outside", cliponaxis: false,
-      textfont: { family: "Plex Mono", size: 10.5, color: css("--ink-2") }, hovertemplate: "%{x}: %{y:,.0f}<extra></extra>",
+      textfont: { family: "Plex Sans", size: 11, color: css("--ink-2") }, hovertemplate: "%{x}: %{y:,.0f}<extra></extra>",
     }], { margin: { t: 26, b: 34 }, annotations: [{ xref: "paper", yref: "paper", x: 1, y: 1.08, xanchor: "right", showarrow: false,
       text: `÷ ${F.n(a.diluted_shares, 1)}m shares = <b>${F.ps(g ? x.share_gordon : x.share_multiple)}</b> · terminal value ${F.pct(g ? x.tv_share_gordon : x.tv_share_multiple, 0)} of EV`, font: { size: 12, color: css("--ink") } }] });
   },
@@ -294,7 +311,7 @@ B.comps_chart = {
     if (!pts.length) { body.replaceChildren(h("div", { class: "empty" }, "No meaningful multiple.")); return; }
     const y = [...pts.map((x) => x[0]), d.company.ticker], vals = [...pts.map((x) => x[1]), c.target[m]];
     plot(chartBody(body), [{ type: "bar", orientation: "h", y, x: vals, marker: { color: y.map((t, i) => i === y.length - 1 ? c2 : c1) },
-      text: vals.map((v) => F.x(v)), textposition: "outside", cliponaxis: false, textfont: { family: "Plex Mono", size: 10.5, color: css("--ink-2") },
+      text: vals.map((v) => F.x(v)), textposition: "outside", cliponaxis: false, textfont: { family: "Plex Sans", size: 11, color: css("--ink-2") },
       hovertemplate: "%{y}: %{x:.1f}x<extra></extra>" }],
       { margin: { l: 10, r: 46, t: 20, b: 24 }, xaxis: { showgrid: true, gridcolor: css("--rule"), ticksuffix: "x" },
         shapes: isNum(c.stats[m].median) ? [{ type: "line", x0: c.stats[m].median, x1: c.stats[m].median, yref: "paper", y0: 0, y1: 1, line: { color: css("--ink"), width: 1, dash: "dot" } }] : [],
@@ -323,7 +340,7 @@ B.lbo = {
     const L = (label, v, cls = "") => [h("div", { class: cls }, label), h("div", { class: "v " + cls }, v)];
     body.replaceChildren(
       h("div", { style: "display:flex;gap:26px;padding:2px 0 10px" },
-        h("div", {}, h("div", { class: "kpi-label" }, "IRR"), h("div", { class: "big " + (isNum(l.irr) && l.irr >= k.target_irr ? "" : "") }, F.pct(l.irr))),
+        h("div", {}, h("div", { class: "kpi-label", title: "Net of the management incentive plan" }, "Fund IRR"), h("div", { class: "big" }, F.pct(l.irr))),
         h("div", {}, h("div", { class: "kpi-label" }, "MOIC"), h("div", { class: "big" }, F.x(l.moic, 2)))),
       h("div", { class: "ledger" },
         L(`Offer price (${F.pct(a.acquisition_premium, 0)} premium)`, F.ps(l.offer_price)),
@@ -331,6 +348,8 @@ B.lbo = {
         L("Acquisition debt / EBITDA", F.x(l.leverage)),
         L("Fund equity", `${F.money(l.sponsor)} · ${F.pct(l.sponsor / l.uses, 0)}`),
         L(`Exit after ${a.holding_period} years at`, F.x(l.exit_multiple)),
+        L(`Management plan (${F.pct(a.mip_share, 0)} above ${F.pct(a.mip_hurdle, 0)})`, `${F.money(l.mip)} · IRR before ${F.pct(l.irr_gross)}`),
+        L("Revolver drawn at most", `${F.money(Math.max(0, ...l.rcf_end))} of ${F.money(l.rcf_limit)}`),
         L(`Max price for ${F.pct(k.target_irr, 0)} IRR`, F.ps(k.max_price), "total"),
         L(`Max price for ${F.pct(k.target_irr_high, 0)} IRR`, F.ps(k.max_price_high))));
   },
@@ -360,6 +379,7 @@ B.debt = {
     plot(chartBody(body), [
       { type: "bar", name: "Senior", x, y: [l.senior, ...l.senior_end], marker: { color: c1, line: { color: css("--surface"), width: 1 } }, hovertemplate: "Senior %{x}: %{y:,.0f}<extra></extra>" },
       { type: "bar", name: "Subordinated", x, y: [l.sub, ...l.sub_end], marker: { color: c4, line: { color: css("--surface"), width: 1 } }, hovertemplate: "Subordinated %{x}: %{y:,.0f}<extra></extra>" },
+      { type: "bar", name: "Revolver", x, y: [0, ...l.rcf_end], marker: { color: C()[1], line: { color: css("--surface"), width: 1 } }, hovertemplate: "Revolver %{x}: %{y:,.0f}<extra></extra>" },
       { type: "scatter", mode: "lines+markers", name: "Cash", x, y: [l.min_cash, ...l.cash_end], line: { color: c3, width: 2 }, marker: { size: 6 }, hovertemplate: "Cash %{x}: %{y:,.0f}<extra></extra>" },
     ], { showlegend: true, barmode: "stack", margin: { t: 34 } });
   },
@@ -371,8 +391,10 @@ B.schedule = {
     const l = d.lbo;
     const r = (label, v, cls) => ({ cls, cells: [label, ...v.map((x) => F.m(x, 1))] });
     body.replaceChildren(table(["", ...l.years], [r("Cash available for debt", l.fcf, "strong"), r("Senior interest", l.senior_interest), r("Subordinated cash interest", l.sub_interest),
-      r("PIK interest", l.sub_pik), r("Mandatory amortisation", l.amortization), r("Cash sweep", l.sweep), r("Senior debt, end", l.senior_end, "sep strong"),
-      r("Subordinated debt, end", l.sub_end), r("Cash, end", l.cash_end)]));
+      r("PIK interest", l.sub_pik), r("Revolver interest and fee", l.rcf_interest), r("Financing fees amortised (non-cash)", l.fee_amortization),
+      r("Mandatory amortisation", l.amortization), r("Revolver drawn (+) / repaid (-)", l.rcf_end.map((v, i) => v - (i ? l.rcf_end[i - 1] : 0))),
+      r("Cash sweep", l.sweep), r("Senior debt, end", l.senior_end, "sep strong"),
+      r("Subordinated debt, end", l.sub_end), r("Revolver, end", l.rcf_end), r("Cash, end", l.cash_end)]));
   },
 };
 
@@ -403,9 +425,10 @@ B.montecarlo = {
     };
     const ctl = h("div", { class: "inline-controls" }, slider("growth", "Growth σ", 0, 3, 0.25, 1, (v) => v.toFixed(2) + "pt"),
       slider("margin", "Margin σ", 0, 3, 0.25, 1, (v) => v.toFixed(2) + "pt"), slider("wacc", "WACC σ", 0, 2, 0.25, 0.5, (v) => v.toFixed(2) + "pt"),
-      slider("terminal", "g σ", 0, 1, 0.05, 0.25, (v) => v.toFixed(2) + "pt"));
+      slider("terminal", "g σ", 0, 1, 0.05, 0.25, (v) => v.toFixed(2) + "pt"),
+      slider("corr", "Growth / margin ρ", -90, 90, 10, 50, (v) => (v / 100).toFixed(1)));
     if (m.error) { body.replaceChildren(ctl, h("div", { class: "empty" }, m.error)); return; }
-    setSub(body, `${m.draws} draws · ${F.pct(m.above, 0)} above the share price`);
+    setSub(body, `${m.draws} correlated draws · ${F.pct(m.above, 0)} above the share price`);
     const pl = h("div", { style: "flex:1;min-height:120px" });
     const stats = h("div", { class: "legend-line" }, h("span", {}, `Median ${F.ps(m.median)}`), h("span", {}, `5th percentile ${F.ps(m.p5)}`),
       h("span", {}, `95th percentile ${F.ps(m.p95)}`), h("span", {}, `Base case ${F.ps(m.base)}`));
@@ -430,14 +453,17 @@ B.merger = {
     const ctl = h("div", { class: "inline-controls" },
       h("label", {}, "Acquirer", h("select", { class: "sel", onchange: (e) => set("acquirer", e.target.value) }, m.candidates.map((t) => h("option", { value: t, selected: t === m.acquirer }, t)))),
       rng("premium", "Premium", 0, 80, 1, 30, (v) => v + "%"), rng("stock", "In stock", 0, 100, 5, 50, (v) => v + "%"),
-      rng("synergies", "Synergies", 0, 1000, 10, 0, (v) => sym() + v + "m"), rng("debt_rate", "Debt cost", 3, 12, 0.25, 6.5, (v) => v.toFixed(2) + "%"));
+      rng("synergies", "Synergies", 0, 1000, 10, 0, (v) => sym() + v + "m"), rng("debt_rate", "Debt cost", 3, 12, 0.25, 6.5, (v) => v.toFixed(2) + "%"),
+      rng("intangibles", "PPA: intangibles", 0, 60, 5, 25, (v) => v + "% of excess"), rng("life", "amortised over", 3, 20, 1, 10, (v) => v + " years"));
     if (m.error) { body.replaceChildren(ctl, h("div", { class: "empty" }, m.error)); return; }
     setSub(body, `${m.acquirer} buys ${d.company.ticker}`);
     const [c1, c2] = C();
     const pl = h("div", { style: "flex:1;min-height:110px" });
     body.replaceChildren(h("div", { style: "display:flex;flex-direction:column;height:100%" }, ctl,
       h("div", { class: "kpis", style: "padding-bottom:6px" },
-        h("div", { class: "kpi" }, h("div", { class: "kpi-label" }, "EPS, pro forma"), h("div", { class: "kpi-value" }, `${sym()}${F.n(m.pro_forma_eps, 2)}`), h("div", { class: "kpi-note " + (m.accretion >= 0 ? "up" : "down") }, `${m.accretion >= 0 ? "+" : "−"}${F.n(Math.abs(m.accretion) * 100, 1)}% ${m.accretion >= 0 ? "accretive" : "dilutive"}`)),
+        h("div", { class: "kpi" }, h("div", { class: "kpi-label" }, "EPS, pro forma (reported)"), h("div", { class: "kpi-value" }, `${sym()}${F.n(m.pro_forma_eps, 2)}`), h("div", { class: "kpi-note " + (m.accretion >= 0 ? "up" : "down") }, `${m.accretion >= 0 ? "+" : "−"}${F.n(Math.abs(m.accretion) * 100, 1)}% ${m.accretion >= 0 ? "accretive" : "dilutive"}`)),
+        h("div", { class: "kpi" }, h("div", { class: "kpi-label" }, "Cash EPS (before PPA)"), h("div", { class: "kpi-value" }, `${sym()}${F.n(m.cash_eps, 2)}`), h("div", { class: "kpi-note " + (m.cash_accretion >= 0 ? "up" : "down") }, `${m.cash_accretion >= 0 ? "+" : "−"}${F.n(Math.abs(m.cash_accretion) * 100, 1)}%`)),
+        h("div", { class: "kpi" }, h("div", { class: "kpi-label" }, "New goodwill"), h("div", { class: "kpi-value" }, F.money(m.goodwill)), h("div", { class: "kpi-note" }, `step-up ${F.money(m.step_up)}, ${F.money(m.amortization)}/yr`)),
         h("div", { class: "kpi" }, h("div", { class: "kpi-label" }, "Break-even synergies"), h("div", { class: "kpi-value" }, F.money(m.breakeven)), h("div", { class: "kpi-note" }, "pre-tax, run rate")),
         h("div", { class: "kpi" }, h("div", { class: "kpi-label" }, "Pro forma leverage"), h("div", { class: "kpi-value" }, F.x(m.leverage)), h("div", { class: "kpi-note" }, `${F.n(m.new_shares, 1)}m new shares`))),
       pl)); body.classList.remove("chart");
@@ -574,6 +600,7 @@ B.assumptions = {
       h("div", { class: "row-ctl" }, "Projected years", sel("years", [6, 7, 8, 9, 10].map((y) => [y, y]), cur.years)),
       h("div", { class: "row-ctl" }, "Beta", sel("beta_method", [["auto", "auto"], ["regression", "regression"], ["sector", "sector"]], cur.beta_method)),
       h("div", { class: "row-ctl" }, "Sector", sel("industry", [["", "(from the data)"], ...S.industries.map((i) => [i, i])], st.industry || "")),
+      h("div", { class: "row-ctl", title: "Region of Damodaran's sector betas and multiples" }, "Sector region", sel("region", (S.regions || ["US"]).map((r) => [r, r]), cur.region || "US")),
       h("div", { class: "row-ctl" }, "Leases in net debt (US GAAP)", h("input", { type: "checkbox", checked: !!cur.include_leases, onchange: (e) => { S.req.settings = { ...S.req.settings, include_leases: e.target.checked }; schedule(); } })),
       h("div", { class: "row-ctl" }, "Workbook colours", sel("theme", S.themes.map((t) => [t, t]), cur.theme)),
       h("div", { class: "row-ctl" }, "Bloomberg formulas in the workbook", h("input", { type: "checkbox", checked: !!st.bloomberg, onchange: (e) => { S.req.settings = { ...S.req.settings, bloomberg: e.target.checked }; schedule(); } })));
@@ -743,13 +770,13 @@ function parseTyped(text, shown) {
 
 // ============================================================== layout: pages of blocks
 const DEFAULT_PAGES = () => [
-  { name: "Overview", blocks: [["kpis", 0, 0, 12, 3], ["football", 0, 3, 7, 6], ["assumptions", 7, 3, 5, 13], ["revenue", 0, 9, 7, 7], ["scenarios", 0, 16, 6, 7], ["checks", 6, 16, 6, 7]] },
+  { name: "Overview", blocks: [["kpis", 0, 0, 12, 3], ["football", 0, 3, 7, 6], ["assumptions", 7, 3, 5, 13], ["revenue", 0, 9, 7, 7], ["drivers", 0, 16, 12, 5], ["scenarios", 0, 21, 6, 7], ["checks", 6, 21, 6, 7]] },
   { name: "Valuation", blocks: [["wacc", 0, 0, 4, 8], ["bridge", 4, 0, 8, 8], ["sens", 0, 8, 6, 6, { table: "dcf_gordon" }], ["sens", 6, 8, 6, 6, { table: "dcf_multiple" }], ["comps", 0, 14, 8, 7], ["comps_chart", 8, 14, 4, 7], ["precedents", 0, 21, 8, 6], ["fcf", 8, 21, 4, 6]] },
   { name: "LBO", blocks: [["lbo", 0, 0, 4, 8], ["sources_uses", 4, 0, 4, 8], ["debt", 8, 0, 4, 8], ["sens", 0, 8, 6, 6, { table: "lbo_premium" }], ["sens", 6, 8, 6, 6, { table: "lbo_exit" }], ["schedule", 0, 14, 12, 7]] },
   { name: "Workbook", blocks: [["sheet", 0, 0, 9, 15, { sheet: "DCF" }], ["assumptions", 9, 0, 3, 15], ["metric", 0, 15, 3, 2, { metric: "dcf_gordon" }], ["metric", 3, 15, 3, 2, { metric: "wacc" }], ["metric", 6, 15, 3, 2, { metric: "irr" }], ["metric", 9, 15, 3, 2, { metric: "max_price" }]] },
   { name: "Analysis", blocks: [["montecarlo", 0, 0, 6, 8], ["merger", 6, 0, 6, 8], ["margins", 0, 8, 6, 6], ["chart", 6, 8, 6, 6], ["financials", 0, 14, 12, 9], ["projection", 0, 23, 12, 8], ["why", 0, 31, 6, 8], ["sources", 6, 31, 6, 8], ["notes", 0, 39, 6, 4]] },
 ].map((p, i) => ({ id: "p" + i, name: p.name, blocks: p.blocks.map((b, j) => ({ id: `b${i}_${j}`, type: b[0], x: b[1], y: b[2], w: b[3], h: b[4], opts: { ...(B[b[0]].options || {}), ...(b[5] || {}) } })) }));
-const LAYOUT_KEY = "talanton.layout.v1";
+const LAYOUT_KEY = "talanton.layout.v2";
 function loadLayout() {
   const l = LS.get(LAYOUT_KEY, null);
   if (l && Array.isArray(l.pages) && l.pages.length) { l.pages.forEach((p) => p.blocks = p.blocks.filter((b) => B[b.type])); return l; }
@@ -778,7 +805,7 @@ function addWidget(b) {
   const tools = h("span", { class: "block-tools" },
     h("button", { type: "button", title: "Options", "aria-label": "Block options", onclick: (e) => blockMenu(e.currentTarget, b), html: '<svg viewBox="0 0 16 16"><circle cx="3.5" cy="8" r="1" class="fill"/><circle cx="8" cy="8" r="1" class="fill"/><circle cx="12.5" cy="8" r="1" class="fill"/></svg>' }));
   const content = h("div", { class: "grid-stack-item-content" }, h("section", { class: "block", "data-type": b.type },
-    h("header", { class: "block-head" }, h("span", { class: "block-title" }, def.title), h("span", { class: "block-sub" }), tools),
+    h("header", { class: "block-head" }, h("span", { class: "block-title", title: def.desc }, def.title), h("span", { class: "block-sub" }), tools),
     h("div", { class: "block-body" })));
   const item = h("div", { class: "grid-stack-item" }, content);
   S.grid.addWidget(item, { id: b.id, x: b.x, y: b.y, w: b.w, h: b.h, minW: 2, minH: 2 });
@@ -1022,17 +1049,43 @@ function cycleTheme() {
   LS.set("talanton.theme", next); toast(`Theme: ${next === "auto" ? "follows the system" : next}`, 1400);
   setTimeout(renderAll, 30);
 }
+function gettingStarted() {
+  const host = $("#start");
+  if (LS.get("talanton.start.hidden", false)) { host.hidden = true; return; }
+  const step = (n, label, run) => h("button", { type: "button", class: "start-step", onclick: run }, h("span", { class: "n" }, n), label);
+  host.replaceChildren(h("span", { class: "start-title" }, "Getting started"),
+    step(1, "Pick a company, or drop your own Excel file", sourceMenu),
+    step(2, "Move an assumption: every block follows", () => { const a = document.querySelector('[data-type="assumptions"]'); a ? a.scrollIntoView({ behavior: "smooth", block: "center" }) : toggleDrawer(true); }),
+    step(3, "Open the Workbook page to see the formulas", () => { const p = S.layout.pages.find((x) => x.name === "Workbook"); if (p) { S.layout.active = p.id; saveLayout(); buildGrid(); } }),
+    step(4, "Export the Excel model", exportMenu),
+    h("button", { type: "button", class: "tool icon close", "aria-label": "Hide", title: "Hide this bar", onclick: () => { LS.set("talanton.start.hidden", true); host.hidden = true; },
+      html: '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>' }));
+}
+function help() {
+  dialog((dlg) => dlg.append(h("h2", {}, "How Talanton works"),
+    h("ul", { class: "help-list" },
+      h("li", {}, "Every figure comes from one model: the blocks, the Workbook and the exported Excel file show the same numbers."),
+      h("li", {}, "Assumptions block: move a slider or type a value. Double-click a label to reset it."),
+      h("li", {}, "Workbook block: blue cells are assumptions; change one and the whole model recalculates. Editing another cell is a test, marked as such."),
+      h("li", {}, "Blocks: drag a block by its title, resize it from the bottom-right corner, add one with Add block. Hover a title to see what it shows."),
+      h("li", {}, "Your own company: download the template (company menu), fill it in Excel, drop it on the page."),
+      h("li", {}, "Scenarios: the tabs at the top. Your live changes appear as an extra line in the Scenarios block.")),
+    h("form", { method: "dialog", style: "margin-top:14px;text-align:right" }, h("button", { class: "tool primary" }, "Close")),
+    h("p", { class: "kpi-note", style: "margin-top:8px" }, "Show the getting-started bar again: ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); LS.set("talanton.start.hidden", false); $("#start").hidden = false; gettingStarted(); dlg.close(); } }, "here"))));
+}
 async function start() {
   S.layout = loadLayout();
   $("#source-btn").onclick = sourceMenu; $("#add-btn").onclick = () => toggleDrawer(true); $("#drawer-close").onclick = () => toggleDrawer(false);
   $("#export-btn").onclick = exportMenu; $("#layout-btn").onclick = layoutMenu; $("#theme-btn").onclick = cycleTheme;
+  $("#help-btn").onclick = help;
+  gettingStarted();
   addEventListener("keydown", (e) => { if (e.key === "Escape") { closeMenu(); toggleDrawer(false); } });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => renderAll());
   wireDrop();
   buildGrid();
   try {
     const r = await api("/api/sources");
-    Object.assign(S, { sources: r.sources, industries: r.industries, themes: r.themes, keys: r.keys, version: r.version });
+    Object.assign(S, { sources: r.sources, industries: r.industries, regions: r.regions, themes: r.themes, keys: r.keys, version: r.version });
     $("#version").textContent = "v" + r.version;
     const last = LS.get(REQ_KEY, {})._last;
     selectSource(S.sources.some((s) => s.id === last) ? last : (S.sources[0] || {}).id);

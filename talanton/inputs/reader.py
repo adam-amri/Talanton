@@ -16,7 +16,7 @@ from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
 from ..data.base import Quote
-from ..data.damodaran import load_industries
+from ..data.damodaran import load_industries, normalize_region
 from ..engine import Inputs
 from ..model.assumptions import EQUITY_RISK_PREMIUM, EQUITY_RISK_PREMIUM_SOURCE, MarketInputs
 from ..restatement.adjustments import Adjustments
@@ -28,7 +28,8 @@ from . import spec as S
 PERCENT_KEYS = {"revenue_growth", "ebitda_margin", "da_pct", "capex_pct", "nwc_pct", "terminal_growth",
                 "specific_premium", "cost_of_debt", "acquisition_premium", "senior_rate", "cash_sweep", "sub_rate",
                 "sub_pik_rate", "transaction_fees", "financing_fees", "target_irr", "tax_rate", "risk_free_rate",
-                "equity_risk_premium", "base_rate", "loan_spread", "inflation"}
+                "equity_risk_premium", "base_rate", "loan_spread", "inflation", "volume_growth", "price_growth",
+                "variable_cost_pct", "fixed_cost_growth", "rcf_fee", "mip_share", "mip_hurdle"}
 
 
 class InputFileError(ValueError):
@@ -91,6 +92,8 @@ class _Reader:
         self.name = name
         self.errors: list[str] = []
         self.warnings: list[str] = []
+        self.reporting = "USD"
+        self.fx: dict[str, tuple[float, float]] = {}
 
     # -- helpers ---------------------------------------------------------------
     def sheet(self, title: str, required: bool = True):
@@ -193,10 +196,6 @@ class _Reader:
         ids = [c.get("id") for c in out if c.get("id")]
         for dup in sorted({i for i in ids if ids.count(i) > 1}):
             self.errors.append(f"{S.COMPANIES}: ID '{dup}' is used twice.")
-        currencies = {c.get("currency") for c in out if c.get("currency")}
-        if len(currencies) > 1:
-            self.errors.append(f"{S.COMPANIES}: all companies must report in one currency ({', '.join(sorted(currencies))} "
-                               "found). Convert the peers' figures to the target's currency first.")
         if not out:
             self.errors.append(f"{S.COMPANIES}: no company listed (first row of data: {S.FIRST_ROW}).")
         return out
@@ -392,13 +391,25 @@ class _Reader:
         out: dict = {}
         if ws is None:
             return out
+        out["fx"] = {}
         for r in range(S.FIRST_ROW, ws.max_row + 1):
             key = ws.cell(r, 1).value
             if key is None:
                 continue
             key = str(key).strip()
-            if key == "source":
-                out[key] = ws.cell(r, 3).value
+            if key == S.FX_KEY:
+                code = str(ws.cell(r, 2).value or "").strip().upper()
+                closing, average = self.num(ws, r, 3, f"rate {code}"), self.num(ws, r, 4, f"rate {code}")
+                if not code and closing is None:
+                    continue
+                if not re.fullmatch(r"[A-Z]{3}", code) or closing is None or closing <= 0:
+                    self.errors.append(f"{ws.title}!row {r}: an exchange rate needs a currency code (GBP...) and a "
+                                       "positive closing rate.")
+                    continue
+                out["fx"][code] = (closing, average if average and average > 0 else closing)
+            elif key in S.TEXT_MARKET_KEYS:
+                v = ws.cell(r, 3).value
+                out[key] = str(v).strip() if v not in (None, "") else None
             elif key in {k for k, *_ in S.MARKET_FIELDS}:
                 x = self.num(ws, r, 3, key)
                 if x is not None and key in PERCENT_KEYS and x > 1:
@@ -426,8 +437,17 @@ class _Reader:
                 continue
             if rev is None and ebitda is None:
                 self.warnings.append(f"{ws.title}!row {r}: no revenue nor EBITDA, the deal gives no multiple.")
+            code = str(raw.get("currency") or "").strip().upper()
+            source = str(raw.get("source") or "").strip()
+            if code and code != self.reporting:
+                if code not in self.fx:
+                    self.errors.append(f"{ws.title}!row {r}: no exchange rate for {code} in '{S.MARKET}'.")
+                    continue
+                k = self.fx[code][0]
+                ev, rev, ebitda = ev * k, None if rev is None else rev * k, None if ebitda is None else ebitda * k
+                source = (source + "; " if source else "") + f"converted from {code} at {k:.4f}"
             deals.append(Transaction(when, str(raw["target"]).strip(), str(raw.get("acquirer") or "").strip(),
-                                     ev, rev, ebitda, str(raw.get("source") or "").strip()))
+                                     ev, rev, ebitda, source))
         return deals
 
     def assumptions(self) -> dict:
@@ -485,7 +505,29 @@ class _Reader:
         return out
 
 
-def read_input_file(source, name: str | None = None) -> InputFile:
+FLOW_KEYS = {line.key for line in S.LINES} - set(S.BALANCE_KEYS) - {"period_end"}
+MONEY_INFO = ("price", "option_strike", "leases", "pensions", "associates")
+
+
+def _convert(info: dict, st: dict, closing: float, average: float, reporting: str) -> str:
+    """Figures of one company in the reporting currency: flows at the average rate, the rest at the closing rate."""
+    for key, by_period in st["values"].items():
+        if key == "period_end":
+            continue
+        rate = average if key in FLOW_KEYS else closing
+        for label, v in by_period.items():
+            if isinstance(v, (int, float)):
+                by_period[label] = v * rate
+    for key in MONEY_INFO:
+        if info.get(key) is not None:
+            info[key] *= closing
+    original = info["currency"]
+    info["currency"] = reporting
+    return (f"{info['id']}: converted from {original} to {reporting} at {closing:.4f} (closing: balance sheet, "
+            f"share price) and {average:.4f} (average: income statement, cash flows)")
+
+
+def read_input_file(source, name: str | None = None, cache: Path | None = None) -> InputFile:
     """Path or bytes of an input workbook -> engine inputs. Raises InputFileError with every problem found."""
     if isinstance(source, (bytes, bytearray)):
         wb = load_workbook(io.BytesIO(source), data_only=True)
@@ -497,6 +539,15 @@ def read_input_file(source, name: str | None = None) -> InputFile:
     rd = _Reader(wb, name)
     infos = rd.companies()
     market = rd.market()
+    target_row = next((i for i in infos if i.get("role") == S.TARGET), {})
+    reporting = (market.get("reporting_currency") or target_row.get("currency") or "USD").upper()
+    rd.reporting, rd.fx = reporting, market.get("fx", {})
+    conversions = []
+    missing = sorted({i["currency"] for i in infos if i.get("currency") and i["currency"] != reporting
+                      and i["currency"] not in rd.fx})
+    for code in missing:
+        rd.errors.append(f"{S.MARKET}: no exchange rate for {code} (companies reporting in {code}, valuation in "
+                         f"{reporting}). Add a row 'fx | {code} | closing rate | average rate'.")
     built: dict[str, Company] = {}
     for info in infos:
         if not info.get("id") or info.get("role") not in (S.TARGET, S.PEER):
@@ -504,6 +555,8 @@ def read_input_file(source, name: str | None = None) -> InputFile:
         st = rd.statements(info)
         if st is None:
             continue
+        if info.get("currency") and info["currency"] != reporting and info["currency"] in rd.fx:
+            conversions.append(_convert(info, st, *rd.fx[info["currency"]], reporting))
         company = rd.build(info, st, info["role"] == S.TARGET)
         if company is not None:
             built[info["id"]] = company
@@ -517,7 +570,11 @@ def read_input_file(source, name: str | None = None) -> InputFile:
     target = built[target_info["id"]]
     quotes = {i["id"]: Quote(i["id"], i["price_date"], i["price"], i.get("currency") or "USD",
                              f"{name}: share price of {i['price_date'].isoformat()}") for i in infos}
-    industries = load_industries()
+    try:
+        region = normalize_region(market.get("region"))
+    except ValueError as exc:
+        raise InputFileError([f"{S.MARKET}: {exc}"]) from exc
+    industries = load_industries(cache, region)
     industry = None
     if target_info.get("industry"):
         industry = industries.get(target_info["industry"])
@@ -549,7 +606,11 @@ def read_input_file(source, name: str | None = None) -> InputFile:
         sources.append(f"Precedent transactions: {len(precedents)} deal(s) entered in {name}")
     if target_info.get("source"):
         sources.append(f"{target.name}: {target_info['source']}")
+    sources += [f"Exchange rates: {c}" for c in conversions]
     warnings = list(rd.warnings)
+    if industry is not None and industry.fallback_from:
+        warnings.append(f"Sector references: the {region} table is not downloaded yet, the US table is used. "
+                        f"Run `talanton industries --refresh --region {region}` once online.")
     if beta is None and industry is None:
         warnings.append("No beta and no sector: the beta defaults to 1. Fill one of the two in 'Companies'.")
     if not peers:

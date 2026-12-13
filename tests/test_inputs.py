@@ -44,7 +44,7 @@ def test_example_is_read(loaded):
     assert inputs.target.ticker == "AUR" and inputs.target.currency == "EUR" and inputs.target.accounting == "IFRS"
     assert len(inputs.peers) == 4 and len(inputs.precedents) == 6
     assert len(inputs.target.fiscal_years) == 5 and inputs.target.ltm_date == date(2026, 9, 30)
-    assert set(loaded.scenarios) == {"bear", "blue sky"}
+    assert set(loaded.scenarios) == {"bear", "bull"}
     assert inputs.overrides["acquisition_premium"] == 0.30
     # the balance sheets of the example balance, and the IFRS leases go into the bridge
     for ta, tle in zip(inputs.target.hist["total_assets"], inputs.target.hist["total_liabilities_equity"]):
@@ -53,7 +53,7 @@ def test_example_is_read(loaded):
 
 def test_example_computes(loaded):
     results = compute_scenarios(loaded.inputs, ModelConfig(scenarios=loaded.scenarios))
-    base, bear, sky = results["base"], results["bear"], results["blue sky"]
+    base, bear, sky = results["base"], results["bear"], results["bull"]
     assert [lvl for lvl, _ in verify(base)].count("ERROR") == 0
     assert bear.dcf.share_gordon < base.dcf.share_gordon < sky.dcf.share_gordon
     assert base.precedents is not None and base.precedents.stats["ev_ebitda"]["median"] > 10
@@ -84,11 +84,20 @@ def test_errors_point_to_the_cell(example, tmp_path):
     assert any("No sheet named 'CED'" in p for p in problems)
 
 
-def test_two_currencies_are_refused(example, tmp_path):
+def test_currencies_are_converted(loaded, example, tmp_path):
+    dun = next(p for p in loaded.inputs.peers if p.company.ticker == "DUN")
+    from talanton.inputs.example import EXAMPLE, GBP_AVERAGE, GBP_CLOSING
+    typed_price = next(c["price"] for c in EXAMPLE["companies"] if c["id"] == "DUN")
+    assert dun.company.currency == "EUR" and dun.quote.price == pytest.approx(typed_price * GBP_CLOSING)
+    assert any("converted from GBP" in s for s in loaded.inputs.sources)
+    # GBP figures x the rate give back the euro statements the example was generated from
+    typed = EXAMPLE["statements"]["DUN"]["values"]["revenue"][-1]
+    assert dun.company.ltm["revenue"] == pytest.approx(round(typed, 1) * GBP_AVERAGE, rel=1e-6)
+    # a currency with no rate is reported, with what to add
     wb = load_workbook(example)
     wb["Companies"]["D6"] = "USD"
     wb.save(tmp_path / "fx.xlsx")
-    with pytest.raises(InputFileError, match="one currency"):
+    with pytest.raises(InputFileError, match="no exchange rate for USD"):
         read_input_file(tmp_path / "fx.xlsx")
 
 
@@ -111,7 +120,7 @@ def test_workbook_is_relabelled_in_euros(loaded, tmp_path):
 
 @needs_libreoffice
 def test_excel_equals_python_for_an_input_file(loaded, tmp_path):
-    res = compute(loaded.inputs, ModelConfig(scenarios=loaded.scenarios), "blue sky")
+    res = compute(loaded.inputs, ModelConfig(scenarios=loaded.scenarios), "bull")
     wb, registry = build_workbook(res, date(2026, 12, 13))
     file = tmp_path / "aur.xlsx"
     wb.save(file)

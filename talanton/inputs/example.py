@@ -1,9 +1,12 @@
 """The worked example: five fictional European outdoor-equipment companies.
 
 Every figure is invented and the statements are built to be internally
-consistent (balance sheets balance, cash follows the cash flows). The case is
-deliberately rosy, a "blue sky" story: fast growth, rising margins, falling
-debt. It exists to show what an input file looks like and to test the reader.
+consistent (balance sheets balance, cash follows the cash flows). The base
+case is meant to be credible, not flattering: growth slows from 9% to 3%,
+prices follow inflation, fixed costs keep rising with reinvestment in the
+brand, and the cost of capital uses a European equity risk premium. One peer
+reports in pounds sterling, to show the currency conversion. It exists to show
+what an input file looks like and to test the reader.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ from datetime import date
 FY_ENDS = [date(y, 12, 31) for y in range(2021, 2026)]
 LTM_END = date(2026, 9, 30)
 TAX = 0.258                      # French statutory rate (25% + social contribution)
+GBP_CLOSING, GBP_AVERAGE = 1.16, 1.17    # illustrative EUR per GBP
 
 
 def _company(rev0: float, growth: list[float], ltm_growth: float, margin: list[float], ltm_margin: float,
@@ -100,23 +104,31 @@ def _build() -> dict:
                          [640, 620, 600, 580, 560], 180, 350, 102.0, years=2), 11.5),
     }
     names = {"AUR": "Aurore Plein Air SA", "BOR": "Borée Équipement SA", "CED": "Cèdre Montagne SE",
-             "DUN": "Dune Sports SA", "EST": "Estran Outdoor SAS"}
-    remarks = {"AUR": "Fictional target, invented figures. Pure play in technical outdoor apparel.",
+             "DUN": "Dune Sports plc", "EST": "Estran Outdoor SAS"}
+    remarks = {"AUR": "Fictional target, invented figures. Pure play in technical outdoor apparel. Beta: illustrative, "
+                      "close to the average of European consumer-discretionary peers.",
                "BOR": "Fictional peer: larger, slower, more indebted.",
                "CED": "Fictional peer: small, fast-growing, premium brand.",
-               "DUN": "Fictional peer: mass-market, low margin.",
+               "DUN": "Fictional UK peer, reports in pounds: mass-market, low margin.",
                "EST": "Fictional peer: closest to the target."}
     companies = [{
         "id": "AUR", "name": names["AUR"], "role": "Target", "currency": "EUR", "accounting": "IFRS", "price": _price(target, 11.2, 118.0),
         "price_date": LTM_END, "shares": 118.0, "options": 3.2, "option_strike": 31.5, "rsus": 1.1, "leases": 145.0,
-        "pensions": 38.0, "associates": 62.0, "tax_rate": TAX, "beta": None, "industry": "Recreation",
+        "pensions": 38.0, "associates": 62.0, "tax_rate": TAX, "beta": 1.05, "industry": "Recreation",
         "source": remarks["AUR"]}]
     statements = {"AUR": {"periods": [(f"FY{d.year}", d) for d in FY_ENDS] + [("LTM", LTM_END)], "values": target}}
+    flows = {"revenue", "gross_profit", "ebit", "da", "impairments", "ebitda_adj", "interest_expense",
+             "interest_income", "pretax_income", "income_tax", "net_income", "net_income_adj", "sbc", "cfo", "capex",
+             "buybacks", "dividends"}
     for pid, (st, multiple) in peers.items():
         shares = {"BOR": 210.0, "CED": 46.0, "DUN": 88.0, "EST": 102.0}[pid]
+        price, currency, tax = _price(st, multiple, shares), "EUR", TAX
+        if pid == "DUN":                                  # typed in pounds, as in its own annual report
+            st = {k: [x / (GBP_AVERAGE if k in flows else GBP_CLOSING) for x in v] for k, v in st.items()}
+            price, currency, tax = round(price / GBP_CLOSING, 2), "GBP", 0.25
         companies.append({
-            "id": pid, "name": names[pid], "role": "Peer", "currency": "EUR", "accounting": "IFRS", "price": _price(st, multiple, shares),
-            "price_date": LTM_END, "shares": shares, "tax_rate": TAX, "source": remarks[pid]})
+            "id": pid, "name": names[pid], "role": "Peer", "currency": currency, "accounting": "IFRS", "price": price,
+            "price_date": LTM_END, "shares": shares, "tax_rate": tax, "source": remarks[pid]})
         statements[pid] = {"periods": [(f"FY{d.year}", d) for d in FY_ENDS[-2:]] + [("LTM", LTM_END)], "values": st}
     precedents = [
         {"date": date(2022, 3, 14), "target": "Glacier Gear (fictional)", "acquirer": "Mont Blanc Capital (fictional)",
@@ -135,18 +147,21 @@ def _build() -> dict:
     return {
         "companies": companies,
         "statements": statements,
-        "market": {"risk_free_rate": 0.031, "equity_risk_premium": None, "base_rate": 0.0215, "loan_spread": 0.033,
-                   "inflation": 0.019, "source": "Illustrative values for the example, not market data"},
+        "market": {"risk_free_rate": 0.0275, "equity_risk_premium": 0.055, "base_rate": 0.020, "loan_spread": 0.035,
+                   "inflation": 0.020, "source": "Illustrative values for the example, not market data",
+                   "reporting_currency": "EUR", "region": "Europe", "fx": {"GBP": (GBP_CLOSING, GBP_AVERAGE)}},
         "precedents": precedents,
-        "assumptions": {"revenue_growth": [0.115, 0.105, 0.09, 0.075, 0.06, 0.045],
-                        "ebitda_margin": [0.216, 0.222, 0.228, 0.232, 0.235, 0.235],
+        "assumptions": {"volume_growth": [0.065, 0.055, 0.045, 0.035, 0.025, 0.01],
+                        "price_growth": [0.025, 0.025, 0.02, 0.02, 0.02, 0.02],
+                        "fixed_cost_growth": [0.06, 0.055, 0.05, 0.04, 0.03, 0.025],
                         "acquisition_premium": 0.30},
         "scenarios": [
-            ("bear", "revenue_growth", "shift", -0.04, "Demand slows to the market's pace"),
-            ("bear", "ebitda_margin", "shift", -0.025, "Price pressure, no operating leverage"),
-            ("blue sky", "revenue_growth", "shift", 0.02, "International roll-out works"),
-            ("blue sky", "ebitda_margin", "shift", 0.015, "Direct-to-consumer mix keeps rising"),
-            ("blue sky", "exit_multiple_delta", "value", 1.0, "Buyers pay up for a category leader"),
+            ("bear", "volume_growth", "shift", -0.02, "Demand slows to the market's pace"),
+            ("bear", "price_growth", "shift", -0.005, "Discounting to defend volumes"),
+            ("bear", "exit_multiple_delta", "value", -1.0, "Buyers pay less for a slower business"),
+            ("bull", "volume_growth", "shift", 0.02, "International roll-out works"),
+            ("bull", "price_growth", "shift", 0.005, "Direct-to-consumer mix keeps rising"),
+            ("bull", "exit_multiple_delta", "value", 1.0, "Buyers pay up for a category leader"),
         ],
     }
 

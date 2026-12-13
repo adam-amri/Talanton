@@ -119,9 +119,12 @@ def test_lbo_two_tranches_with_pik(result):
     assert lbo.financing_fees == pytest.approx(a.financing_fees * 5.5 * ebitda)
     assert lbo.sub_end[-1] == pytest.approx(lbo.sub_debt * 1.04 ** a.holding_period)   # PIK compounds, no repayment
     assert lbo.sub_interest[0] == pytest.approx(lbo.sub_debt * a.sub_rate)
-    pretax = result.proj.ebit[1] - lbo.senior_interest[0] - lbo.sub_interest[0] - lbo.sub_pik[0]
-    assert lbo.net_income[0] == pytest.approx(pretax * 0.75)
-    assert lbo.fcf[0] == pytest.approx(lbo.net_income[0] + lbo.sub_pik[0] + result.proj.da[1]
+    assert lbo.fee_amortization[0] == pytest.approx(lbo.financing_fees / a.fee_amortization_years)
+    assert lbo.rcf_interest[0] == pytest.approx(lbo.rcf_limit * a.rcf_fee)              # undrawn: commitment fee only
+    pretax = (result.proj.ebit[1] - lbo.senior_interest[0] - lbo.sub_interest[0] - lbo.sub_pik[0]
+              - lbo.rcf_interest[0] - lbo.fee_amortization[0])
+    assert lbo.net_income[0] == pytest.approx(pretax * (1 - a.tax_rate))
+    assert lbo.fcf[0] == pytest.approx(lbo.net_income[0] + lbo.sub_pik[0] + lbo.fee_amortization[0] + result.proj.da[1]
                                        - result.proj.capex[1] - result.proj.change_nwc[1])
     assert lbo.cash_end[-1] > a.min_cash                                               # half the excess cash is kept
     assert lbo.senior_debt + lbo.sub_debt + lbo.closing_cash + lbo.sponsor_equity == pytest.approx(lbo.total_uses)
@@ -129,8 +132,27 @@ def test_lbo_two_tranches_with_pik(result):
 
 def test_lbo_irr_solves_the_net_present_value(result):
     lbo, h = result.lbo, result.a.holding_period
-    assert -lbo.sponsor_equity + lbo.exit_equity / (1 + lbo.irr) ** h == pytest.approx(0.0, abs=1e-6)
+    assert -lbo.sponsor_equity + lbo.sponsor_proceeds / (1 + lbo.irr) ** h == pytest.approx(0.0, abs=1e-6)
     assert lbo.moic == pytest.approx((1 + lbo.irr) ** h)
+    assert lbo.sponsor_proceeds == pytest.approx(lbo.exit_equity - lbo.mip)
+    gain = lbo.exit_equity - lbo.sponsor_equity * (1 + result.a.mip_hurdle) ** h
+    assert lbo.mip == pytest.approx(result.a.mip_share * max(0.0, gain))
+    assert lbo.irr <= lbo.irr_gross
+
+
+def test_lbo_revolver_covers_a_cash_shortfall(result):
+    a = copy.deepcopy(result.a)
+    a.senior_leverage, a.senior_amortization, a.rcf_size = 6.0, 0.15, 1.0     # heavy mandatory repayments
+    lbo = compute_lbo(result.target, result.proj, a)
+    assert max(lbo.rcf_draw) > 0
+    for i, avail in enumerate(lbo.available):
+        if avail < 0 and lbo.rcf_end[i] < lbo.rcf_limit - 1e-9:
+            assert lbo.cash_end[i] == pytest.approx(a.min_cash)                   # the revolver tops cash up
+        if lbo.rcf_repay[i] > 0:
+            assert lbo.sweep[i] == pytest.approx(max(0.0, min(lbo.senior_end[i - 1] - lbo.amortization[i]
+                                                               if i else lbo.senior_debt - lbo.amortization[i],
+                                                               (avail - lbo.rcf_repay[i]) * a.cash_sweep)))
+    assert all(0 <= r <= lbo.rcf_limit + 1e-9 for r in lbo.rcf_end)
 
 
 @pytest.mark.parametrize("delta,sub,strike", [(0.0, 0.0, 19.31), (-1.0, 1.0, 19.31), (1.5, 0.0, 8.0), (3.0, 0.5, 19.31)])
@@ -194,13 +216,14 @@ def test_edate():
 def test_overrides_absolute_and_relative(result):
     a = copy.deepcopy(result.a)
     base_growth = list(a.revenue_growth)
-    changed = apply_overrides(a, {"acquisition_premium": 0.4, "ebitda_margin": 0.13,
-                                  "revenue_growth": {"shift": 0.01}, "senior_leverage": {"scale": 0.8},
+    changed = apply_overrides(a, {"acquisition_premium": 0.4, "revenue_growth": {"shift": 0.01},
+                                  "ebitda_margin": 0.13, "senior_leverage": {"scale": 0.8},
                                   "valuation_date": date(2026, 11, 9)})
-    assert changed == ["acquisition_premium", "ebitda_margin", "revenue_growth", "senior_leverage", "valuation_date"]
-    assert a.acquisition_premium == 0.4 and a.ebitda_margin == [0.13] * 6 and a.senior_leverage == 4.0
+    assert changed == ["acquisition_premium", "revenue_growth", "volume_growth", "senior_leverage", "valuation_date",
+                       "ebitda_margin", "variable_cost_pct"]
+    assert a.acquisition_premium == 0.4 and a.ebitda_margin == pytest.approx([0.13] * 6) and a.senior_leverage == 4.0
     assert a.revenue_growth == pytest.approx([g + 0.01 for g in base_growth])
-    assert "Moved from the default" in a.notes["revenue_growth"]
+    assert "moved from the default" in a.notes["volume_growth"]
     for bad in ({"unknown": 1}, {"n": 8}, {"ebitda_margin": [0.1, 0.2]}, {"tax_rate": {"shifted": 1}}):
         with pytest.raises(ValueError):
             apply_overrides(a, bad)
@@ -211,7 +234,8 @@ def test_config_file_settings_and_scenarios(inputs, tmp_path):
     assert list(cfg.scenarios) == ["bull", "bear", "mezzanine"] and cfg.settings.years == 6
     results = compute_scenarios(inputs, cfg)
     assert results["bear"].dcf.share_gordon < results["base"].dcf.share_gordon < results["bull"].dcf.share_gordon
-    assert results["mezzanine"].lbo.sub_debt > 0 and results["mezzanine"].lbo.irr > results["base"].lbo.irr
+    mezz, base = results["mezzanine"].lbo, results["base"].lbo
+    assert mezz.sub_debt > 0 and mezz.sponsor_equity < base.sponsor_equity      # same business, smaller cheque
     assert results["bull"].scenario == "bull" and "revenue_growth" in results["bull"].overrides
     with pytest.raises(ValueError, match="Unknown scenario"):
         compute(inputs, cfg, "boom")
@@ -265,9 +289,40 @@ def test_merger_accretion(inputs, result):
     assert m.new_shares == pytest.approx(m.stock_consideration / 120.92)
     ni = (has.company.ltm["net_income_adjusted"] + inputs.target.ltm["net_income_adjusted"]
           + 150 * 0.75 - m.new_debt * 0.065 * 0.75)
-    assert m.pro_forma_eps == pytest.approx(ni / (has.company.shares + m.new_shares))
+    assert m.cash_eps == pytest.approx(ni / (has.company.shares + m.new_shares))
+    book = inputs.target.last["equity"] - inputs.target.last["minorities"]
+    assert m.excess_price == pytest.approx(m.equity_purchase - (book - inputs.target.last["goodwill"]))
+    assert m.intangibles_step_up == pytest.approx(0.25 * m.excess_price)
+    assert m.goodwill == pytest.approx(m.excess_price - m.intangibles_step_up * (1 - 0.25))
+    assert m.pro_forma_eps == pytest.approx((ni - m.amortization * 0.75) / (has.company.shares + m.new_shares))
+    assert m.accretion < m.cash_accretion
     at_breakeven = compute_merger(has, inputs.target, result.a,
                                   MergerTerms(premium=0.30, stock_pct=0.5, synergies=m.breakeven_synergies))
     assert at_breakeven.accretion == pytest.approx(0.0, abs=1e-12)
     all_cash = compute_merger(has, inputs.target, result.a, MergerTerms(stock_pct=0.0))
     assert all_cash.new_shares == 0 and all_cash.new_debt > m.new_debt
+
+
+def test_operating_leverage(result):
+    """Revenue = volume x price; with fixed costs, faster growth widens the margin."""
+    a = copy.deepcopy(result.a)
+    assert a.revenue_growth == pytest.approx([(1 + v) * (1 + p) - 1 for v, p in zip(a.volume_growth, a.price_growth)])
+    p = project(result.target, a)
+    assert p.ebitda == pytest.approx([r - v - f for r, v, f in zip(p.revenue, p.variable_costs, p.fixed_costs)])
+    assert [e / r for e, r in zip(p.ebitda, p.revenue)] == pytest.approx(a.ebitda_margin)
+    faster = copy.deepcopy(a)
+    apply_overrides(faster, {"revenue_growth": {"shift": 0.03}})
+    assert all(m2 > m1 for m1, m2 in zip(a.ebitda_margin, faster.ebitda_margin))
+    assert faster.price_growth == a.price_growth and faster.variable_cost_pct == a.variable_cost_pct
+
+
+def test_correlated_monte_carlo():
+    from talanton.valuation.montecarlo import cholesky, correlation_matrix
+    m = correlation_matrix({("revenue_growth", "ebitda_margin"): 0.6})
+    low = cholesky(m)
+    for i in range(4):
+        for j in range(4):
+            assert sum(low[i][k] * low[j][k] for k in range(4)) == pytest.approx(m[i][j])
+    with pytest.raises(ValueError):
+        cholesky(correlation_matrix({("revenue_growth", "ebitda_margin"): 0.99, ("revenue_growth", "wacc"): 0.99,
+                                     ("ebitda_margin", "wacc"): -0.99}))

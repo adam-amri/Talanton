@@ -6,7 +6,7 @@ computations with formulas; `checkpoints` lists the figures compared between the
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .data import (DataError, EdgarClient, FredClient, Industry, MarketData, Profile, Quote,
@@ -15,9 +15,9 @@ from .data import fred as F
 from .model import (Assumptions, MarketInputs, ModelConfig, Projection, Settings, apply_overrides,
                     default_assumptions, project)
 from .restatement import Company, build_company, load_adjustments
-from .valuation import (Comparable, Comps, Dcf, Lbo, Precedents, Sensitivities, Transaction, compute_dcf,
-                        compute_lbo, compute_precedents, compute_sensitivities, compute_statistics, football_field,
-                        value_target)
+from .valuation import (Comparable, Comps, Dcf, Lbo, Merger, MergerTerms, Precedents, Sensitivities, Transaction,
+                        compute_dcf, compute_lbo, compute_merger, compute_precedents, compute_sensitivities,
+                        compute_statistics, football_field, value_target)
 
 DEFAULT_CAP = 40.0
 BASE = "base"
@@ -40,6 +40,30 @@ class Inputs:
 
 
 @dataclass
+class MergerCase:
+    """An acquirer among the comparables buying the target: inputs and result of the merger model."""
+
+    acquirer: Comparable
+    terms: MergerTerms
+    result: Merger
+
+
+def merger_case(inputs: Inputs, a: Assumptions, acquirer: str | None = None,
+                terms: MergerTerms | None = None) -> MergerCase | None:
+    """The merger model for one acquirer (by default the first comparable with positive earnings)."""
+    usable = [q for q in inputs.peers if (q.company.ltm["net_income_adjusted"] or 0) > 0
+              and q.quote.price > 0 and q.company.shares > 0]
+    if not usable:
+        return None
+    usable.sort(key=lambda q: -q.market_cap)                 # default: the largest peer plays the acquirer
+    chosen = next((q for q in usable if q.company.ticker == acquirer), usable[0])
+    terms = terms or MergerTerms()
+    if terms.tax_rate is None:
+        terms = replace(terms, tax_rate=a.tax_rate)
+    return MergerCase(chosen, terms, compute_merger(chosen, inputs.target, a, terms))
+
+
+@dataclass
 class Result:
     target: Company
     a: Assumptions
@@ -54,6 +78,7 @@ class Result:
     scenario: str = BASE
     sources: list[str] = field(default_factory=list)
     precedents: Precedents | None = None
+    merger: MergerCase | None = None
 
     @property
     def currency(self) -> str:
@@ -82,6 +107,8 @@ class Result:
             "lbo.exit_equity": lbo.exit_equity,
             "lbo.moic": lbo.moic,
             "lbo.irr": lbo.irr,
+            "lbo.irr_gross": lbo.irr_gross,
+            "lbo.mip": lbo.mip,
             "lbo.max_price_target": lbo.max_price[a.target_irr],
             "lbo.max_price_high": lbo.max_price[a.target_irr_high],
         }
@@ -92,11 +119,16 @@ class Result:
         if self.precedents is not None and self.precedents.stats["ev_ebitda"]["median"] is not None:
             points["precedents.median_ev_ebitda"] = self.precedents.stats["ev_ebitda"]["median"]
             points["precedents.share_median_ev_ebitda"] = self.precedents.implied["ev_ebitda"]["median"]
+        if self.merger is not None:
+            m = self.merger.result
+            points.update({"merger.pro_forma_eps": m.pro_forma_eps, "merger.accretion": m.accretion,
+                           "merger.cash_accretion": m.cash_accretion, "merger.goodwill": m.goodwill,
+                           "merger.breakeven_synergies": m.breakeven_synergies})
         return points
 
 
 def _industry(settings: Settings, profile: Profile | None, cache: Path, notes: list[str]) -> Industry | None:
-    table = load_industries(cache)
+    table = load_industries(cache, settings.region)
     if settings.industry:
         if settings.industry not in table:
             close = [n for n in table if settings.industry.lower()[:4] in n.lower()]
@@ -197,7 +229,7 @@ def _fit(overrides: dict, n: int) -> dict:
 
 
 def compute(inputs: Inputs, config: ModelConfig | None = None, scenario: str | None = None,
-            overrides: dict | None = None) -> Result:
+            overrides: dict | None = None, merger: tuple[str | None, MergerTerms | None] | None = None) -> Result:
     """Assumptions, projections and valuations, from the restated data.
 
     Order of precedence: defaults < config file < named scenario < `overrides`
@@ -233,7 +265,8 @@ def compute(inputs: Inputs, config: ModelConfig | None = None, scenario: str | N
         implied = precedents.implied["ev_ebitda"]
         football.insert(3, ("Precedent transactions: EV / EBITDA", implied["q1"], implied["q3"]))
     return Result(inputs.target, a, proj, dcf, comps, lbo, sens, football,
-                  list(dict.fromkeys(changed)), settings, scenario, list(inputs.sources), precedents)
+                  list(dict.fromkeys(changed)), settings, scenario, list(inputs.sources), precedents,
+                  merger_case(inputs, a, merger[0] if merger else None, merger[1] if merger else None))
 
 
 def compute_scenarios(inputs: Inputs, config: ModelConfig | None = None, overrides: dict | None = None

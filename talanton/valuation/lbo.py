@@ -7,8 +7,14 @@ Structure:
     then by excess cash (cash sweep);
   - an optional subordinated tranche (mezzanine), with cash interest and/or
     capitalised interest (PIK), repaid in one go at exit;
+  - a revolving credit facility (RCF), drawn only when cash would fall below
+    the minimum and repaid first when cash comes back; a commitment fee is
+    paid on the undrawn part;
   - interest is computed on the opening balance of the year (no circularity);
-  - fees are expensed at closing;
+  - transaction fees are expensed at closing; financing fees are capitalised
+    and amortised over the tenor of the debt (non-cash, tax-deductible);
+  - a management incentive plan: managers receive a share of the equity gain
+    above a hurdle return; the fund's MOIC and IRR are net of it;
   - the equity is bought at the offer price: options are counted with the
     treasury stock method at that price.
 """
@@ -46,18 +52,29 @@ class Lbo:
     senior_interest: list[float]
     sub_interest: list[float]        # cash interest of the subordinated tranche
     sub_pik: list[float]             # capitalised interest
+    rcf_interest: list[float]        # interest on drawn amounts + commitment fee on the undrawn part
+    fee_amortization: list[float]    # financing fees amortised (non-cash)
     net_income: list[float]
     fcf: list[float]                 # cash available to repay debt
     amortization: list[float]
+    available: list[float]           # cash above the minimum after the mandatory repayment
+    rcf_draw: list[float]
+    rcf_repay: list[float]
     sweep: list[float]
     senior_end: list[float]
     sub_end: list[float]
+    rcf_end: list[float]
     cash_end: list[float]
     # exit
     exit_multiple: float
     exit_ev: float
     exit_equity: float
-    moic: float
+    mip_threshold: float             # exit equity below which managers get nothing
+    mip: float                       # management incentive plan paid at exit
+    sponsor_proceeds: float          # exit equity - management incentive plan
+    moic_gross: float                # before the management incentive plan
+    irr_gross: float
+    moic: float                      # the fund's, net of the management incentive plan
     irr: float
     # maximum price per share for a target IRR
     max_price: dict[float, float]
@@ -66,9 +83,31 @@ class Lbo:
     def new_debt(self) -> float:
         return self.senior_debt + self.sub_debt
 
+    rcf_limit: float = 0.0
+
     @property
     def debt_end(self) -> list[float]:
-        return [s + m for s, m in zip(self.senior_end, self.sub_end)]
+        return [s + m + r for s, m, r in zip(self.senior_end, self.sub_end, self.rcf_end)]
+
+
+def rcf_rate(a: Assumptions) -> float:
+    return a.rcf_rate or a.senior_rate
+
+
+def mip_payout(exit_equity: float, cheque: float, years: int, a: Assumptions) -> float:
+    """Managers' share of the equity gain above the fund's hurdle return."""
+    return a.mip_share * max(0.0, exit_equity - cheque * (1 + a.mip_hurdle) ** years)
+
+
+def required_multiple(irr: float, years: int, a: Assumptions) -> float:
+    """Exit equity / cheque needed for the fund to earn `irr` net of the management incentive plan.
+
+    Net proceeds = E - s x (E - I x H) = E x (1 - s) + s x I x H, set equal to I x R:
+    E / I = (R - s x H) / (1 - s), with R = (1 + irr)^years and H = (1 + hurdle)^years.
+    Valid while the targeted IRR is above the hurdle, which is the usual case.
+    """
+    r, h, s = (1 + irr) ** years, (1 + a.mip_hurdle) ** years, a.mip_share
+    return (r - s * h) / (1 - s)
 
 
 def equity_purchase_at(price: float, a: Assumptions) -> float:
@@ -85,26 +124,34 @@ def price_for_equity(equity_purchase: float, a: Assumptions) -> float:
     return price
 
 
-def _debt_schedule(proj: Projection, a: Assumptions, senior0: float, sub0: float):
-    cols: dict[str, list[float]] = {k: [] for k in (
-        "senior_interest", "sub_interest", "sub_pik", "net_income", "fcf", "amortization", "sweep",
-        "senior_end", "sub_end", "cash_end")}
-    senior, sub, cash = senior0, sub0, a.min_cash
+def _debt_schedule(proj: Projection, a: Assumptions, senior0: float, sub0: float, rcf_limit: float,
+                   financing_fees: float):
+    keys = ("senior_interest", "sub_interest", "sub_pik", "rcf_interest", "fee_amortization", "net_income", "fcf",
+            "amortization", "available", "rcf_draw", "rcf_repay", "sweep", "senior_end", "sub_end", "rcf_end",
+            "cash_end")
+    cols: dict[str, list[float]] = {k: [] for k in keys}
+    senior, sub, rcf, cash = senior0, sub0, 0.0, a.min_cash
+    years = max(1, a.fee_amortization_years)
     for i in range(1, a.holding_period + 1):       # index in the projection (0 = closing year)
         senior_interest = senior * a.senior_rate
         sub_interest = sub * a.sub_rate
         pik = sub * a.sub_pik_rate
-        pretax = proj.ebit[i] - senior_interest - sub_interest - pik
+        rcf_interest = rcf * rcf_rate(a) + (rcf_limit - rcf) * a.rcf_fee
+        fee_amortization = financing_fees / years if i <= years else 0.0
+        pretax = proj.ebit[i] - senior_interest - sub_interest - pik - rcf_interest - fee_amortization
         net_income = pretax - max(0.0, pretax) * a.tax_rate
-        fcf = net_income + pik + proj.da[i] - proj.capex[i] - proj.change_nwc[i]
+        fcf = net_income + pik + fee_amortization + proj.da[i] - proj.capex[i] - proj.change_nwc[i]
         amortization = min(senior, senior0 * a.senior_amortization)
-        sweep = max(0.0, min(senior - amortization, (fcf - amortization) * a.cash_sweep))
-        cash = cash + fcf - amortization - sweep
+        available = cash - a.min_cash + fcf - amortization
+        draw = min(max(0.0, -available), rcf_limit - rcf)
+        repay = min(rcf, max(0.0, available))
+        sweep = max(0.0, min(senior - amortization, (available - repay) * a.cash_sweep))
+        cash = cash + fcf - amortization + draw - repay - sweep
         senior = senior - amortization - sweep
         sub = sub + pik
-        for key, v in (("senior_interest", senior_interest), ("sub_interest", sub_interest), ("sub_pik", pik),
-                       ("net_income", net_income), ("fcf", fcf), ("amortization", amortization),
-                       ("sweep", sweep), ("senior_end", senior), ("sub_end", sub), ("cash_end", cash)):
+        rcf = rcf + draw - repay
+        for key, v in zip(keys, (senior_interest, sub_interest, pik, rcf_interest, fee_amortization, net_income, fcf,
+                                 amortization, available, draw, repay, sweep, senior, sub, rcf, cash)):
             cols[key].append(v)
     return cols
 
@@ -127,15 +174,21 @@ def compute_lbo(company: Company, proj: Projection, a: Assumptions) -> Lbo:
     uses = equity_purchase + refinanced + tx_fees + fin_fees + a.min_cash
     sponsor = uses - senior0 - sub0 - closing_cash
 
-    s = _debt_schedule(proj, a, senior0, sub0)
+    rcf_limit = a.rcf_size * ltm_ebitda
+    s = _debt_schedule(proj, a, senior0, sub0, rcf_limit, fin_fees)
 
     entry_multiple = ev / ltm_ebitda
     exit_multiple = entry_multiple + a.exit_multiple_delta
     exit_ebitda = proj.ebitda[hold]
     exit_ev = exit_ebitda * exit_multiple
-    exit_liabilities = s["senior_end"][-1] + s["sub_end"][-1] - s["cash_end"][-1] + other
+    exit_liabilities = s["senior_end"][-1] + s["sub_end"][-1] + s["rcf_end"][-1] - s["cash_end"][-1] + other
     exit_equity = exit_ev - exit_liabilities
-    moic = exit_equity / sponsor
+    threshold = sponsor * (1 + a.mip_hurdle) ** hold
+    mip = a.mip_share * max(0.0, exit_equity - threshold)
+    proceeds = exit_equity - mip
+    moic_gross = exit_equity / sponsor
+    irr_gross = moic_gross ** (1 / hold) - 1 if moic_gross > 0 else float("nan")
+    moic = proceeds / sponsor
     irr = moic ** (1 / hold) - 1 if moic > 0 else float("nan")
 
     # Maximum price: the sponsor's cheque and the exit value are both linear in the amount
@@ -146,7 +199,7 @@ def compute_lbo(company: Company, proj: Projection, a: Assumptions) -> Lbo:
           - senior0 - sub0 - closing_cash)
     max_price = {}
     for target in (a.target_irr, a.target_irr_high):
-        r = (1 + target) ** hold
+        r = required_multiple(target, hold, a)
         max_equity = (r * c0 - ratio * net_debt - k) / (ratio - r * (1 + a.transaction_fees))
         max_price[target] = price_for_equity(max_equity, a)
 
@@ -155,8 +208,9 @@ def compute_lbo(company: Company, proj: Projection, a: Assumptions) -> Lbo:
         refinanced_debt=refinanced, closing_cash=closing_cash, entry_net_debt=net_debt, entry_ev=ev,
         entry_multiple=entry_multiple, senior_debt=senior0, sub_debt=sub0,
         transaction_fees=tx_fees, financing_fees=fin_fees, total_uses=uses, sponsor_equity=sponsor,
-        exit_multiple=exit_multiple, exit_ev=exit_ev, exit_equity=exit_equity, moic=moic, irr=irr,
-        max_price=max_price, **s,
+        exit_multiple=exit_multiple, exit_ev=exit_ev, exit_equity=exit_equity, mip_threshold=threshold, mip=mip,
+        sponsor_proceeds=proceeds, moic_gross=moic_gross, irr_gross=irr_gross, moic=moic, irr=irr,
+        max_price=max_price, rcf_limit=rcf_limit, **s,
     )
 
 
@@ -165,14 +219,16 @@ def irr_at(company: Company, proj: Projection, a: Assumptions, lbo: Lbo, *, prem
     """IRR for another premium, another exit multiple or another exit year.
 
     The debt schedule does not change: only the cheque at entry and the sale price move.
+    The IRR is the fund's, net of the management incentive plan.
     """
     year = a.holding_period if year is None else year
     offer = a.price * (1 + (a.acquisition_premium if premium is None else premium))
     constant = lbo.sponsor_equity - (1 + a.transaction_fees) * lbo.equity_purchase
     cheque = (1 + a.transaction_fees) * equity_purchase_at(offer, a) + constant
     m = lbo.exit_multiple if exit_multiple is None else exit_multiple
-    proceeds = (proj.ebitda[year] * m - lbo.senior_end[year - 1] - lbo.sub_end[year - 1]
-                + lbo.cash_end[year - 1] - a.minorities - a.other_adjustments)
+    equity = (proj.ebitda[year] * m - lbo.senior_end[year - 1] - lbo.sub_end[year - 1] - lbo.rcf_end[year - 1]
+              + lbo.cash_end[year - 1] - a.minorities - a.other_adjustments)
+    proceeds = equity - mip_payout(equity, cheque, year, a)
     if proceeds <= 0 or cheque <= 0:
         return None
     return (proceeds / cheque) ** (1 / year) - 1

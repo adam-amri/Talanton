@@ -33,7 +33,7 @@ def call(base, path, body=None, raw=None, headers=None):
 def test_page_and_assets(server):
     base, _ = server
     for path in ("/", "/static/app.js", "/static/app.css", "/static/vendor/gridstack-all.js", "/static/vendor/plotly.min.js",
-                 "/static/fonts/newsreader-latin-400-normal.woff2"):
+                 "/static/fonts/ibm-plex-sans-latin-600-normal.woff2"):
         status, body, _ = call(base, path)
         assert status == 200 and len(body) > 100, path
     assert call(base, "/static/../server.py")[0] == 404
@@ -46,10 +46,10 @@ def test_sources_list_both_examples(server):
     assert "example:MAT" in ids and "example:AUR" in ids and data["industries"]
 
 
-def test_model_payload_and_live_change(server):
+def test_model_payload_and_live_change(server, result):
     base, _ = server
     d = json.loads(call(base, "/api/model", {"source": "example:MAT"})[1])
-    assert d["company"]["ticker"] == "MAT" and abs(d["kpi"]["dcf_gordon"] - 23.61) < 0.01
+    assert d["company"]["ticker"] == "MAT" and abs(d["kpi"]["dcf_gordon"] - result.dcf.share_gordon) < 0.01
     assert {"kpis", "football", "lbo", "sens", "montecarlo", "merger", "controls"} - set(d) == {"kpis"}
     moved = json.loads(call(base, "/api/model", {"source": "example:MAT", "overrides": {"terminal_growth": 0.025}})[1])
     assert moved["kpi"]["dcf_gordon"] > d["kpi"]["dcf_gordon"]

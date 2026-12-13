@@ -21,12 +21,15 @@ EQUITY_RISK_PREMIUM = 0.0441     # implied premium of the S&P 500 (Damodaran, 1 
 EQUITY_RISK_PREMIUM_SOURCE = ("Implied equity risk premium of the S&P 500 published by A. Damodaran "
                               "(NYU Stern), 1 November 2026: 4.41%")
 TERMINAL_GROWTH = 0.02
+DEFAULT_INFLATION = 0.02         # price growth when no market-implied inflation is available
+FIXED_COST_SHARE = 0.30          # share of operating costs that does not move with volume
 BLUME_WEIGHT = 0.67              # adjusted beta = 0.67 x raw beta + 0.33 x 1
 WEAK_R2 = 0.15                   # below this R², a regression beta is considered unreliable
 FALLBACK_LOAN_MARGIN = 0.04      # leveraged-loan margin over the risk-free rate, when FRED is unavailable
 SUBORDINATED_PREMIUM = 0.03      # extra yield of subordinated debt over senior debt (convention)
 
-ANNUAL = ("revenue_growth", "ebitda_margin", "da_pct", "capex_pct", "nwc_pct", "distributions")
+ANNUAL = ("volume_growth", "price_growth", "variable_cost_pct", "fixed_cost_growth", "da_pct", "capex_pct",
+          "nwc_pct", "distributions")
 
 
 @dataclass
@@ -73,12 +76,19 @@ class Assumptions:
     minorities: float
     other_adjustments: float
     # --- operations (one value per projected year) ---
-    revenue_growth: list[float]
-    ebitda_margin: list[float]
+    # Revenue = volume x price: revenue growth = (1 + volume growth) x (1 + price growth) - 1.
+    # EBITDA = revenue - variable costs (a % of revenue) - fixed costs (an amount that grows on its own):
+    # the margin is a result, and it widens when volume grows faster than fixed costs (operating leverage).
+    volume_growth: list[float]
+    price_growth: list[float]
+    variable_cost_pct: list[float]
+    fixed_cost_growth: list[float]
     da_pct: list[float]
     capex_pct: list[float]
     nwc_pct: list[float]
     distributions: list[float]
+    fixed_costs: float               # fixed costs of the last fiscal year, in millions
+    base_revenue: float              # revenue of the last fiscal year (published, not an assumption)
     op_liabilities_pct: float
     tax_rate: float
     cost_of_debt: float
@@ -108,6 +118,12 @@ class Assumptions:
     exit_multiple_delta: float
     target_irr: float
     target_irr_high: float
+    rcf_size: float = 1.0            # revolving credit facility, x LTM EBITDA (drawn only if cash runs short)
+    rcf_rate: float = 0.0            # interest on drawn amounts; 0: the senior rate
+    rcf_fee: float = 0.0035          # commitment fee on the undrawn part
+    fee_amortization_years: int = 6  # financing fees are capitalised and amortised (tax-deductible)
+    mip_share: float = 0.10          # management incentive plan: share of the equity gain above the hurdle
+    mip_hurdle: float = 0.08         # annual return the fund keeps before management shares in the gain
     # --- steps of the sensitivity tables and cap on multiples ---
     wacc_step: float = 0.005
     growth_step: float = 0.005
@@ -118,6 +134,39 @@ class Assumptions:
     notes: dict[str, str] = field(default_factory=dict)
 
     # derived quantities (same formulas as in the workbook)
+    @property
+    def revenue_growth(self) -> list[float]:
+        return [(1 + v) * (1 + p) - 1 for v, p in zip(self.volume_growth, self.price_growth)]
+
+    def revenue_path(self) -> list[float]:
+        out, r = [], self.base_revenue
+        for g in self.revenue_growth:
+            r *= 1 + g
+            out.append(r)
+        return out
+
+    def fixed_cost_path(self) -> list[float]:
+        out, f = [], self.fixed_costs
+        for g in self.fixed_cost_growth:
+            f *= 1 + g
+            out.append(f)
+        return out
+
+    @property
+    def ebitda_margin(self) -> list[float]:
+        """Resulting margin: 1 - variable costs - fixed costs / revenue."""
+        return [1 - v - f / r if r else 0.0
+                for v, f, r in zip(self.variable_cost_pct, self.fixed_cost_path(), self.revenue_path())]
+
+    def set_revenue_growth(self, growth: list[float]) -> None:
+        """Total growth given (guidance, scenario): the volume absorbs what price growth does not explain."""
+        self.volume_growth = [(1 + g) / (1 + p) - 1 for g, p in zip(growth, self.price_growth)]
+
+    def set_ebitda_margin(self, margin: list[float]) -> None:
+        """Margin given: the variable cost ratio is set to reach it, fixed costs unchanged."""
+        self.variable_cost_pct = [1 - m - f / r if r else 1 - m
+                                  for m, f, r in zip(margin, self.fixed_cost_path(), self.revenue_path())]
+
     @property
     def holding_period(self) -> int:
         """Years the fund holds the company: from the end of year 1 to the end of the plan."""
@@ -221,19 +270,36 @@ def default_assumptions(company: Company, quote: Quote, market: MarketInputs,
     notes: dict[str, str] = {}
     as_of = company.balance_date.isoformat()
 
-    # Growth: pace of the last twelve months, then convergence towards the long term.
+    # Revenue = volume x price. Prices follow expected inflation; volume carries the rest of the
+    # growth: the LTM pace in year 1, then a convergence so that revenue grows at the long-term rate.
+    inflation = market.breakeven_inflation
+    inflation_text = (f"market-implied 10-year inflation ({inflation:.2%})" if inflation is not None
+                      else f"long-term inflation of {DEFAULT_INFLATION:.0%}")
+    inflation = _clamp(inflation if inflation is not None else DEFAULT_INFLATION, 0.0, 0.05)
     g1 = _clamp(ltm["revenue"] / last["revenue"] - 1, -0.05, 0.10)
     growth = _ramp(g1, TERMINAL_GROWTH, n)
-    notes["revenue_growth"] = (f"Year 1: LTM revenue over the last fiscal year ({g1:+.1%}), "
-                               f"then linear convergence towards {TERMINAL_GROWTH:.1%}.")
+    price_growth = [inflation] * n
+    volume_growth = [(1 + g) / (1 + inflation) - 1 for g in growth]
+    notes["price_growth"] = (f"Prices and mix follow {inflation_text}: the company passes its cost "
+                             "inflation on to customers. Raise it for pricing power, lower it for price pressure.")
+    notes["volume_growth"] = (f"Year 1: LTM revenue pace ({g1:+.1%}) net of price; then a linear convergence "
+                              f"so that revenue grows at {TERMINAL_GROWTH:.1%} in the last year.")
 
-    # Margin: LTM margin, then back to the three-year average.
+    # Costs: a fixed block and a block proportional to revenue. The margin is a result.
     margins = [e / r for e, r in zip(h["ebitda_adjusted"][-3:], h["revenue"][-3:])]
     normal_margin = sum(margins) / len(margins)
-    ltm_margin = ltm["ebitda_adjusted"] / ltm["revenue"]
-    margin = _ramp(ltm_margin, normal_margin, n)
-    notes["ebitda_margin"] = (f"Year 1: LTM adjusted EBITDA margin ({ltm_margin:.1%}), then linear return "
-                              f"to the average of the last {len(margins)} fiscal years ({normal_margin:.1%}).")
+    # Calibrated on the last twelve months, so that year 1 (the current fiscal year) reproduces LTM EBITDA.
+    costs = ltm["revenue"] - ltm["ebitda_adjusted"]
+    fixed_costs = FIXED_COST_SHARE * costs / (1 + inflation)
+    variable = (1 - FIXED_COST_SHARE) * costs / ltm["revenue"]
+    notes["fixed_costs"] = (f"{FIXED_COST_SHARE:.0%} of LTM operating costs (revenue - adjusted EBITDA = "
+                            f"{costs:,.1f}), taken back one year: head office, rents, R&D... This share sets the "
+                            "operating leverage: raise it for a business with heavy fixed costs.")
+    notes["variable_cost_pct"] = (f"The other {1 - FIXED_COST_SHARE:.0%} of LTM operating costs, which move with "
+                                  "revenue (materials, logistics, commissions). Year 1 then reproduces LTM EBITDA; "
+                                  "afterwards the margin moves through operating leverage. Average margin of the last "
+                                  f"{len(margins)} fiscal years for reference: {normal_margin:.1%}.")
+    notes["fixed_cost_growth"] = "Fixed costs grow with inflation (wages, rents)."
 
     da_pct = last["da"] / last["revenue"]
     notes["da_pct"] = "Ratio of the last fiscal year, held constant."
@@ -320,8 +386,17 @@ def default_assumptions(company: Company, quote: Quote, market: MarketInputs,
     notes["cash_sweep"] = "Share of excess cash used to repay senior debt early."
     min_cash = float(round(0.02 * ltm["revenue"]))
     notes["min_cash"] = "Cash left in the company at closing (about 2% of revenue)."
-    notes["transaction_fees"] = "Advisers, legal: in % of enterprise value. Expensed."
-    notes["financing_fees"] = "Arrangement fees: in % of the new debt. Expensed."
+    notes["transaction_fees"] = "Advisers, legal, due diligence: in % of enterprise value. Paid at closing, expensed."
+    notes["financing_fees"] = ("Arrangement fees: in % of the new debt. Capitalised and amortised over the "
+                               "years below: a non-cash, tax-deductible charge.")
+    notes["fee_amortization_years"] = "Usual tenor of a senior term loan (Term Loan B): 6 to 7 years."
+    notes["rcf_size"] = ("Revolving credit facility, in multiples of LTM EBITDA. Drawn only when cash would fall "
+                         "below the minimum, repaid first when cash comes back.")
+    notes["rcf_rate"] = "Interest on drawn amounts. 0: same rate as the senior debt."
+    notes["rcf_fee"] = "Commitment fee on the undrawn part (usually 30% to 40% of the margin)."
+    notes["mip_share"] = ("Management incentive plan (sweet equity): share of the equity gain, above the hurdle, "
+                          "that goes to managers. The fund's IRR is computed after it.")
+    notes["mip_hurdle"] = "Return the fund keeps before managers share in the gain (preferred return)."
     notes["exit_multiple_delta"] = "Exit multiple = entry multiple + this delta. Zero: usual prudent assumption."
     notes["target_irr"] = "IRR targeted by a fund: used to compute the maximum price it can pay."
     notes["valuation_date"] = "Date of the last published balance sheet: later cash flows are in the DCF."
@@ -343,7 +418,8 @@ def default_assumptions(company: Company, quote: Quote, market: MarketInputs,
         options=company.options, option_strike=company.option_strike, rsus=company.rsus, other_dilution=0.0,
         debt=company.balance["debt"], cash=company.balance["cash"],
         minorities=company.balance["minorities"], other_adjustments=other_adjustments,
-        revenue_growth=growth, ebitda_margin=margin, da_pct=[da_pct] * n, capex_pct=[capex_pct] * n,
+        volume_growth=volume_growth, price_growth=price_growth, variable_cost_pct=[variable] * n,
+        fixed_cost_growth=[inflation] * n, fixed_costs=fixed_costs, base_revenue=last["revenue"], da_pct=[da_pct] * n, capex_pct=[capex_pct] * n,
         nwc_pct=[nwc_pct] * n, distributions=distributions,
         op_liabilities_pct=last["operating_current_liabilities"] / last["revenue"],
         tax_rate=tax_rate, cost_of_debt=cost_of_debt, cash_yield=cash_yield,

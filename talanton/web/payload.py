@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import fields
+from dataclasses import fields, replace
 
 from ..checks import verify
 from ..engine import Inputs, Result
@@ -14,8 +14,10 @@ from ..valuation.comps import LABELS, MULTIPLES
 
 # The assumptions offered in the controls block: (key, label, group, kind, low, high, step)
 CONTROLS = (
-    ("revenue_growth", "Revenue growth, every year", "Operations", "shift", -5.0, 5.0, 0.25),
+    ("revenue_growth", "Volume growth, every year", "Operations", "shift", -5.0, 5.0, 0.25),
+    ("price_growth", "Price and mix growth, every year", "Operations", "shift", -3.0, 3.0, 0.25),
     ("ebitda_margin", "EBITDA margin, every year", "Operations", "shift", -5.0, 5.0, 0.25),
+    ("fixed_cost_growth", "Growth of fixed costs, every year", "Operations", "shift", -3.0, 3.0, 0.25),
     ("capex_pct", "Capex, % of revenue", "Operations", "shiftpct", -3.0, 3.0, 0.1),
     ("tax_rate", "Tax rate", "Operations", "pct", 10.0, 40.0, 0.5),
     ("risk_free_rate", "Risk-free rate", "Cost of capital", "pct", 0.0, 8.0, 0.05),
@@ -31,9 +33,23 @@ CONTROLS = (
     ("sub_leverage", "Subordinated debt, x EBITDA", "LBO", "x", 0.0, 3.0, 0.25),
     ("sub_rate", "Subordinated cash rate", "LBO", "pct", 5.0, 16.0, 0.25),
     ("sub_pik_rate", "Subordinated PIK rate", "LBO", "pct", 0.0, 10.0, 0.25),
+    ("rcf_size", "Revolving credit facility, x EBITDA", "LBO", "x", 0.0, 3.0, 0.25),
     ("exit_multiple_delta", "Exit minus entry multiple", "LBO", "x", -3.0, 3.0, 0.25),
     ("target_irr", "Target IRR", "LBO", "pct", 10.0, 30.0, 0.5),
+    ("mip_share", "Management plan, share of the gain", "LBO", "pct", 0.0, 25.0, 1.0),
 )
+
+
+def merger_choice(inputs: Inputs, options: dict) -> tuple[str | None, MergerTerms] | None:
+    """Acquirer and deal terms chosen in the merger block (percentages as typed in the interface)."""
+    if not inputs.peers:
+        return None
+    mo = options.get("merger") or {}
+    num = lambda key, default: float(mo.get(key, default))      # noqa: E731
+    return mo.get("acquirer"), MergerTerms(
+        premium=num("premium", 30) / 100, stock_pct=num("stock", 50) / 100, synergies=num("synergies", 0.0),
+        debt_rate=num("debt_rate", 6.5) / 100, intangible_pct=num("intangibles", 25) / 100,
+        intangible_life=num("life", 10))
 
 
 def _clean(v):
@@ -80,7 +96,8 @@ def build_payload(inputs: Inputs, res: Result, scenarios: dict[str, Result], bas
         hist_rows.append({"label": label, "key": key, "values": list(c.hist.get(key, [])) + [last],
                           "strong": key in ("revenue", "ebitda_adjusted", "net_income")})
     proj_rows = [{"label": label, "key": key, "values": getattr(p, key), "strong": key in ("revenue", "ebitda", "net_income")}
-                 for label, key in (("Revenue", "revenue"), ("EBITDA", "ebitda"), ("EBIT", "ebit"),
+                 for label, key in (("Revenue", "revenue"), ("Variable costs", "variable_costs"),
+                                    ("Fixed costs", "fixed_costs"), ("EBITDA", "ebitda"), ("EBIT", "ebit"),
                                     ("Net income", "net_income"), ("Capex", "capex"), ("Change in NWC", "change_nwc"),
                                     ("Cash", "cash"), ("Equity", "equity"), ("Total assets", "total_assets"))]
 
@@ -106,9 +123,11 @@ def build_payload(inputs: Inputs, res: Result, scenarios: dict[str, Result], bas
 
     mc_opt = options.get("montecarlo") or {}
     try:
+        corr = float(mc_opt.get("corr", 50)) / 100
         mc = simulate(c, a, int(mc_opt.get("draws", 2000)), 7, float(mc_opt.get("growth", 1.0)) / 100,
                       float(mc_opt.get("margin", 1.0)) / 100, float(mc_opt.get("wacc", 0.5)) / 100,
-                      float(mc_opt.get("terminal", 0.25)) / 100)
+                      float(mc_opt.get("terminal", 0.25)) / 100,
+                      {("revenue_growth", "ebitda_margin"): corr, ("wacc", "terminal_growth"): 0.3})
         lo, hi = mc.values[0], mc.values[-1]
         bins = 40
         width = (hi - lo) / bins or 1.0
@@ -117,36 +136,42 @@ def build_payload(inputs: Inputs, res: Result, scenarios: dict[str, Result], bas
             counts[min(bins - 1, int((v - lo) / width))] += 1
         montecarlo = {"edges": [lo + i * width for i in range(bins + 1)], "counts": counts, "median": mc.median,
                       "p5": mc.p5, "p25": mc.p25, "p75": mc.p75, "p95": mc.p95, "mean": mc.mean,
-                      "above": mc.prob_above_price, "base": mc.base_case, "discarded": mc.discarded, "draws": mc.draws}
+                      "above": mc.prob_above_price, "base": mc.base_case, "discarded": mc.discarded, "draws": mc.draws,
+                      "corr": corr}
     except ValueError as exc:
         montecarlo = {"error": str(exc)}
 
     merger = None
     if inputs.peers:
         mo = options.get("merger") or {}
-        acquirer = next((q for q in inputs.peers if q.company.ticker == mo.get("acquirer")), inputs.peers[0])
-        terms = dict(premium=float(mo.get("premium", 30)) / 100, stock=float(mo.get("stock", 50)) / 100,
-                     synergies=float(mo.get("synergies", 0.0)), debt_rate=float(mo.get("debt_rate", 6.5)) / 100)
-        if (acquirer.company.ltm["net_income_adjusted"] or 0) > 0:
-            mk = lambda stock: MergerTerms(terms["premium"], stock, terms["synergies"], terms["debt_rate"], a.tax_rate)  # noqa: E731
-            m = compute_merger(acquirer, c, a, mk(terms["stock"]))
-            merger = {"acquirer": acquirer.company.ticker, "candidates": [q.company.ticker for q in inputs.peers],
+        candidates = [q.company.ticker for q in inputs.peers]
+        case = res.merger
+        if case is not None and (mo.get("acquirer") in (None, case.acquirer.company.ticker)):
+            m, terms, acquirer = case.result, case.terms, case.acquirer
+            mk = lambda stock: replace(terms, stock_pct=stock)      # noqa: E731
+            merger = {"acquirer": acquirer.company.ticker, "candidates": candidates,
                       "terms": {k: v for k, v in mo.items()}, "offer_price": m.offer_price,
                       "equity_purchase": m.equity_purchase, "new_shares": m.new_shares,
                       "exchange_ratio": m.exchange_ratio, "target_ownership": m.target_ownership,
                       "new_debt": m.new_debt, "acquirer_eps": m.acquirer_eps, "pro_forma_eps": m.pro_forma_eps,
-                      "accretion": m.accretion, "breakeven": m.breakeven_synergies, "leverage": m.pro_forma_leverage,
+                      "accretion": m.accretion, "cash_eps": m.cash_eps, "cash_accretion": m.cash_accretion,
+                      "breakeven": m.breakeven_synergies, "leverage": m.pro_forma_leverage,
+                      "goodwill": m.goodwill, "step_up": m.intangibles_step_up, "deferred_tax": m.deferred_tax,
+                      "amortization": m.amortization, "excess": m.excess_price, "book_equity": m.target_book_equity,
                       "curve": [[x / 10, compute_merger(acquirer, c, a, mk(x / 10)).accretion] for x in range(11)]}
         else:
-            merger = {"acquirer": acquirer.company.ticker, "candidates": [q.company.ticker for q in inputs.peers],
-                      "error": f"{acquirer.company.ticker} has no positive LTM earnings: accretion is not meaningful."}
+            chosen = mo.get("acquirer") or candidates[0]
+            merger = {"acquirer": chosen, "candidates": candidates,
+                      "error": f"{chosen} has no positive LTM earnings: accretion is not meaningful."}
 
     controls = []
+    asked = options.get("overrides") or {}
     for key, label, group, kind, low, high, step in CONTROLS:
         start = getattr(base.a, key)
         now = getattr(a, key)
         if kind in ("shift", "shiftpct"):
-            value = (now[0] - start[0]) * 100 if isinstance(now, list) else 0.0
+            move = asked.get(key)
+            value = float(move.get("shift", 0.0)) * 100 if isinstance(move, dict) else 0.0
             controls.append({"key": key, "label": label, "group": group, "kind": kind, "low": low, "high": high,
                              "step": step, "value": round(value, 4), "default": 0.0, "note": a.notes.get(key, "")})
         else:
@@ -161,7 +186,7 @@ def build_payload(inputs: Inputs, res: Result, scenarios: dict[str, Result], bas
                     "symbol": currency_symbol(c.currency).strip(), "balance_date": c.balance_date,
                     "price_date": inputs.quote.date, "source": c.data_source, "accounting": c.accounting},
         "scenario": res.scenario, "scenario_names": list(scenarios), "overrides": res.overrides,
-        "settings": {"years": res.settings.years, "beta_method": res.settings.beta_method,
+        "settings": {"years": res.settings.years, "beta_method": res.settings.beta_method, "region": res.settings.region,
                      "industry": res.settings.industry, "include_leases": res.settings.include_leases,
                      "theme": res.settings.theme},
         "assumptions": _assumption_values(a),
@@ -215,8 +240,11 @@ def build_payload(inputs: Inputs, res: Result, scenarios: dict[str, Result], bas
                 "senior_end": lbo.senior_end, "sub_end": lbo.sub_end, "cash_end": lbo.cash_end,
                 "senior_interest": lbo.senior_interest, "sub_interest": lbo.sub_interest, "sub_pik": lbo.sub_pik,
                 "fcf": lbo.fcf, "amortization": lbo.amortization, "sweep": lbo.sweep, "net_income": lbo.net_income,
+                "rcf_end": lbo.rcf_end, "rcf_draw": lbo.rcf_draw, "rcf_limit": lbo.rcf_limit,
+                "rcf_interest": lbo.rcf_interest, "fee_amortization": lbo.fee_amortization,
                 "exit_multiple": lbo.exit_multiple, "exit_ev": lbo.exit_ev, "exit_equity": lbo.exit_equity,
-                "irr": lbo.irr, "moic": lbo.moic, "max_price": {f"{k:.4f}": v for k, v in lbo.max_price.items()}},
+                "mip": lbo.mip, "sponsor_proceeds": lbo.sponsor_proceeds, "irr_gross": lbo.irr_gross,
+                "moic_gross": lbo.moic_gross, "irr": lbo.irr, "moic": lbo.moic, "max_price": {f"{k:.4f}": v for k, v in lbo.max_price.items()}},
         "scenarios": [{"name": name, "dcf_gordon": r.dcf.share_gordon, "dcf_multiple": r.dcf.share_multiple,
                        "irr": r.lbo.irr, "moic": r.lbo.moic, "max_price": r.lbo.max_price[r.a.target_irr],
                        "wacc": r.a.wacc, "revenue_end": r.proj.revenue[-1], "margin_end": r.a.ebitda_margin[-1],
