@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 # The name "talanton" is already taken on PyPI by another project:
 # the package is distributed as "talanton-valo", the import stays `talanton`.
 name = "talanton-valo"
-version = "0.2.0"
+version = "0.3.0"
 description = "From a ticker to an M&A / LBO valuation model in Excel, with live formulas."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,8 +14,10 @@ dependencies = ["openpyxl>=3.1", "requests>=2.31"]
 
 [project.optional-dependencies]
 market = ["yfinance>=0.2.40"]
-app = ["streamlit>=1.50", "plotly>=5.20", "pandas>=2.1"]
-dev = ["pytest>=8"]
+app = ["plotly>=5.20"]
+classic = ["streamlit>=1.50", "plotly>=5.20", "pandas>=2.1"]
+window = ["pywebview>=5.0"]
+dev = ["pytest>=8", "streamlit>=1.50", "pandas>=2.1"]
 
 [project.scripts]
 talanton = "talanton.cli:main"
@@ -24,7 +26,7 @@ talanton = "talanton.cli:main"
 include = ["talanton*"]
 
 [tool.setuptools.package-data]
-talanton = ["data/reference/*.csv"]
+talanton = ["data/reference/*.csv", "web/static/*", "web/static/fonts/*", "web/static/vendor/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

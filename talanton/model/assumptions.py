@@ -43,6 +43,7 @@ class MarketInputs:
     industry: Industry | None = None
     equity_risk_premium: float = EQUITY_RISK_PREMIUM
     equity_risk_premium_source: str = EQUITY_RISK_PREMIUM_SOURCE
+    beta_source: str = ""                             # set when the beta was entered by hand
 
 
 def _clamp(x: float, low: float, high: float) -> float:
@@ -171,14 +172,14 @@ class Assumptions:
                 + self.debt_weight * self.cost_of_debt * (1 - self.tax_rate))
 
 
-def _choose_beta(market: MarketInputs, settings: Settings, debt_to_equity: float, notes: dict[str, str]
-                 ) -> tuple[float, float]:
+def _choose_beta(market: MarketInputs, settings: Settings, debt_to_equity: float, notes: dict[str, str],
+                 tax: float = STATUTORY_TAX_RATE) -> tuple[float, float]:
     """Returns (raw beta, Blume weight) and writes the justification."""
     regression = market.beta
     industry = market.industry
     sector = None
     if industry is not None and industry.unlevered_beta_cash_corrected:
-        sector = relever(industry.unlevered_beta_cash_corrected, debt_to_equity, STATUTORY_TAX_RATE)
+        sector = relever(industry.unlevered_beta_cash_corrected, debt_to_equity, tax)
     method = settings.beta_method
     if method == "auto":
         weak = regression is None or regression[2] < WEAK_R2
@@ -186,14 +187,15 @@ def _choose_beta(market: MarketInputs, settings: Settings, debt_to_equity: float
 
     if regression is not None:
         b, n_obs, r2 = regression
-        regression_text = f"Regression of {n_obs} monthly returns on the S&P 500: beta {b:.2f}, R² {r2:.2f}."
+        regression_text = (f"{market.beta_source}: beta {b:.2f}." if market.beta_source else
+                           f"Regression of {n_obs} monthly returns on the S&P 500: beta {b:.2f}, R² {r2:.2f}.")
     else:
         regression_text = "No price history: no regression beta."
 
     if method == "sector" and sector is not None:
         notes["raw_beta"] = (
             f"Sector beta: unlevered beta {industry.unlevered_beta_cash_corrected:.2f} ({industry.source}), "
-            f"re-levered at this company's debt/equity of {debt_to_equity:.0%} and a {STATUTORY_TAX_RATE:.0%} tax rate. "
+            f"re-levered at this company's debt/equity of {debt_to_equity:.0%} and a {tax:.0%} tax rate. "
             f"Preferred to the regression, judged unreliable. {regression_text}")
         notes["blume_weight"] = "1: a sector beta is already an average, no Blume adjustment."
         return sector, 1.0
@@ -251,11 +253,13 @@ def default_assumptions(company: Company, quote: Quote, market: MarketInputs,
     avg_cash = (h["cash"][-1] + h["cash"][-2]) / 2 if len(h["cash"]) > 1 else h["cash"][-1]
     cash_yield = _clamp((last["interest_income"] or 0.0) / avg_cash, 0.0, 0.05) if avg_cash else 0.0
     notes["cash_yield"] = "Interest income of the last fiscal year over average cash."
-    notes["tax_rate"] = "Statutory rate: US federal tax of 21% plus state taxes."
+    tax_rate = company.tax_rate if company.tax_rate is not None else STATUTORY_TAX_RATE
+    notes["tax_rate"] = ("Statutory rate entered in the input file." if company.tax_rate is not None
+                         else "Statutory rate: US federal tax of 21% plus state taxes.")
 
     market_cap = quote.price * company.shares
     debt_to_equity = company.balance["debt"] / market_cap if market_cap else 0.0
-    raw_beta, blume_weight = _choose_beta(market, settings, debt_to_equity, notes)
+    raw_beta, blume_weight = _choose_beta(market, settings, debt_to_equity, notes, tax_rate)
     notes["risk_free_rate"] = market.risk_free_source + "."
     notes["equity_risk_premium"] = market.equity_risk_premium_source + "."
 
@@ -266,11 +270,20 @@ def default_assumptions(company: Company, quote: Quote, market: MarketInputs,
         notes["terminal_growth"] += (f" Market-implied 10-year inflation: {market.breakeven_inflation:.2%} "
                                      "(FRED, T10YIE).")
 
-    other_adjustments = 0.0
+    other_adjustments = company.other_bridge
     notes["other_adjustments"] = "Unfunded pensions, lease liabilities, equity investments... (0 by default)."
+    if company.other_bridge:
+        notes["other_adjustments"] = (f"{company.other_bridge:,.1f} from the input file: pension deficit minus "
+                                      "equity investments (associates).")
     if company.lease_liabilities:
-        if settings.include_leases:
-            other_adjustments = company.lease_liabilities
+        if company.accounting == "IFRS":
+            other_adjustments += company.lease_liabilities
+            notes["other_adjustments"] = (f"Lease liabilities ({company.lease_liabilities:,.1f}) counted as debt: under "
+                                          "IFRS 16 rents are out of EBITDA, so their debt belongs in the bridge."
+                                          + (f" Plus {company.other_bridge:,.1f} of pension deficit minus equity "
+                                             "investments." if company.other_bridge else ""))
+        elif settings.include_leases:
+            other_adjustments += company.lease_liabilities
             notes["other_adjustments"] = (f"Operating lease liabilities at the last year end "
                                           f"({company.lease_liabilities:,.1f}), included at your request. "
                                           "Note: under US GAAP the lease cost stays inside EBITDA.")
@@ -333,7 +346,7 @@ def default_assumptions(company: Company, quote: Quote, market: MarketInputs,
         revenue_growth=growth, ebitda_margin=margin, da_pct=[da_pct] * n, capex_pct=[capex_pct] * n,
         nwc_pct=[nwc_pct] * n, distributions=distributions,
         op_liabilities_pct=last["operating_current_liabilities"] / last["revenue"],
-        tax_rate=STATUTORY_TAX_RATE, cost_of_debt=cost_of_debt, cash_yield=cash_yield,
+        tax_rate=tax_rate, cost_of_debt=cost_of_debt, cash_yield=cash_yield,
         risk_free_rate=market.risk_free, equity_risk_premium=market.equity_risk_premium, raw_beta=raw_beta,
         blume_weight=blume_weight, specific_premium=0.0, debt_weight=debt_weight,
         terminal_growth=TERMINAL_GROWTH, exit_multiple=peer_multiple, mid_year=1,

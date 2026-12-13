@@ -57,6 +57,11 @@ class Company:
     adjustments: Adjustments = field(default_factory=Adjustments)
     filings: dict[str, str] = field(default_factory=dict)    # last 10-K / 10-Q used
     warnings: list[str] = field(default_factory=list)
+    currency: str = "USD"                       # reporting currency; amounts are in millions of it
+    data_source: str = "SEC EDGAR"              # where the accounts come from
+    other_bridge: float = 0.0                   # pension deficit - equity investments (input files)
+    tax_rate: float | None = None               # statutory tax rate, when known (input files)
+    accounting: str = "US GAAP"                 # US GAAP | IFRS: decides how lease liabilities are treated
 
     @property
     def last(self) -> dict[str, float | None]:
@@ -65,6 +70,8 @@ class Company:
 
     @property
     def short_name(self) -> str:
+        if self.data_source != "SEC EDGAR":
+            return self.name
         return (self.name.title().replace(" /De/", "").replace(" Inc", " Inc.").replace("..", ".")
                 .replace(",.", "."))
 

@@ -15,8 +15,9 @@ from .data import fred as F
 from .model import (Assumptions, MarketInputs, ModelConfig, Projection, Settings, apply_overrides,
                     default_assumptions, project)
 from .restatement import Company, build_company, load_adjustments
-from .valuation import (Comparable, Comps, Dcf, Lbo, Sensitivities, compute_dcf, compute_lbo,
-                        compute_sensitivities, compute_statistics, football_field, value_target)
+from .valuation import (Comparable, Comps, Dcf, Lbo, Precedents, Sensitivities, Transaction, compute_dcf,
+                        compute_lbo, compute_precedents, compute_sensitivities, compute_statistics, football_field,
+                        value_target)
 
 DEFAULT_CAP = 40.0
 BASE = "base"
@@ -33,6 +34,9 @@ class Inputs:
     profile: Profile | None = None
     sources: list[str] = field(default_factory=list)      # where each market input came from
     notes: list[str] = field(default_factory=list)        # what could not be read
+    precedents: list[Transaction] = field(default_factory=list)   # past deals, entered by the analyst
+    overrides: dict = field(default_factory=dict)         # assumptions set by the input file itself
+    origin: str = ""                                      # name of the input file, if any
 
 
 @dataclass
@@ -49,6 +53,11 @@ class Result:
     settings: Settings
     scenario: str = BASE
     sources: list[str] = field(default_factory=list)
+    precedents: Precedents | None = None
+
+    @property
+    def currency(self) -> str:
+        return self.target.currency
 
     def checkpoints(self) -> dict[str, float]:
         """Key figures computed by Python, to be reconciled with the workbook's formulas."""
@@ -80,6 +89,9 @@ class Result:
         if median is not None:
             points["comps.median_ev_ebitda"] = median
             points["comps.share_median_ev_ebitda"] = self.comps.implied["ev_ebitda"]["median"]
+        if self.precedents is not None and self.precedents.stats["ev_ebitda"]["median"] is not None:
+            points["precedents.median_ev_ebitda"] = self.precedents.stats["ev_ebitda"]["median"]
+            points["precedents.share_median_ev_ebitda"] = self.precedents.implied["ev_ebitda"]["median"]
         return points
 
 
@@ -174,6 +186,16 @@ def collect(ticker: str, peers: list[str], cache: Path, offline: bool, adjustmen
     return Inputs(target, quote, inputs_market, comparables, profile, sources, notes)
 
 
+def _fit(overrides: dict, n: int) -> dict:
+    """Annual values of an input file stretched to the projected years: the last value is repeated."""
+    out = {}
+    for key, value in overrides.items():
+        if isinstance(value, list) and value:
+            value = (list(value) + [value[-1]] * n)[:n]
+        out[key] = value
+    return out
+
+
 def compute(inputs: Inputs, config: ModelConfig | None = None, scenario: str | None = None,
             overrides: dict | None = None) -> Result:
     """Assumptions, projections and valuations, from the restated data.
@@ -189,7 +211,9 @@ def compute(inputs: Inputs, config: ModelConfig | None = None, scenario: str | N
     industry = inputs.market.industry
     comps = compute_statistics(inputs.peers, DEFAULT_CAP, industry)
     a = default_assumptions(inputs.target, inputs.quote, inputs.market, comps.stats["ev_ebitda"]["median"], settings)
-    changed = apply_overrides(a, config.overrides, config.origin)
+    changed = (apply_overrides(a, _fit(inputs.overrides, a.n), inputs.origin or "the input file")
+               if inputs.overrides else [])
+    changed += apply_overrides(a, config.overrides, config.origin)
     if scenario != BASE:
         changed += apply_overrides(a, config.scenarios[scenario], f"the scenario '{scenario}'")
     if overrides:
@@ -203,8 +227,13 @@ def compute(inputs: Inputs, config: ModelConfig | None = None, scenario: str | N
     dcf = compute_dcf(proj, a)
     lbo = compute_lbo(inputs.target, proj, a)
     sens = compute_sensitivities(inputs.target, proj, a, dcf, lbo)
-    return Result(inputs.target, a, proj, dcf, comps, lbo, sens, football_field(a, comps, sens, lbo),
-                  list(dict.fromkeys(changed)), settings, scenario, list(inputs.sources))
+    precedents = compute_precedents(inputs.precedents, inputs.target, a) if inputs.precedents else None
+    football = football_field(a, comps, sens, lbo)
+    if precedents is not None:
+        implied = precedents.implied["ev_ebitda"]
+        football.insert(3, ("Precedent transactions: EV / EBITDA", implied["q1"], implied["q3"]))
+    return Result(inputs.target, a, proj, dcf, comps, lbo, sens, football,
+                  list(dict.fromkeys(changed)), settings, scenario, list(inputs.sources), precedents)
 
 
 def compute_scenarios(inputs: Inputs, config: ModelConfig | None = None, overrides: dict | None = None

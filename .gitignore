@@ -13,6 +13,7 @@ dist/
 # (the cache may hold licensed data, for example from Bloomberg)
 data_cache/
 output/
+!examples/output/
 
 # temporary files of Excel, LibreOffice and macOS
 ~$*.xlsx

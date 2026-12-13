@@ -83,6 +83,34 @@ class Sheet:
         return r
 
 
+SYMBOLS = {"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "CHF": "CHF ", "CAD": "C$", "AUD": "A$"}
+NAMES = {"USD": "dollars", "EUR": "euros", "GBP": "pounds sterling", "JPY": "yen", "CHF": "Swiss francs",
+         "CAD": "Canadian dollars", "AUD": "Australian dollars"}
+
+
+def currency_symbol(code: str) -> str:
+    return SYMBOLS.get(code.upper(), code.upper() + " ")
+
+
+def relabel(wb: Workbook, code: str) -> None:
+    """Rewrites the dollar labels of the workbook for another reporting currency."""
+    sym, name = currency_symbol(code).strip(), NAMES.get(code.upper(), code.upper())
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                v = cell.value
+                if not isinstance(v, str) or v.startswith("=") or "$" not in v and "dollars" not in v:
+                    continue
+                v = (v.replace("millions of dollars", f"millions of {name}").replace("Millions of dollars", f"Millions of {name}")
+                     .replace("($)", f"({sym})").replace("$m", f"{sym}m").replace("$/share", f"{sym}/share"))
+                if v == "$":
+                    v = sym
+                cell.value = v
+        if ws.title == SUMMARY:
+            for chart in ws._charts:
+                chart.title = f"Value per share by method ({sym})"
+
+
 def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str, tuple[str, str]]]:
     company, a, proj = res.target, res.a, res.proj
     n, nh = a.n, len(company.fiscal_years)
@@ -462,9 +490,10 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
     # ------------------------------------------------------------- Historical
     filings = "; ".join(company.filings.values())
     hi.title(f"{name}: restated published accounts",
-             f"Millions of dollars. Source: SEC EDGAR, {filings}. Blue figures: published data.")
+             f"Millions of dollars. Source: {company.data_source}, {filings}. Blue figures: published data.")
     S.header(hi.ws, 4, {"A": "", **dict(zip(HC, years_h)), HL: "Last 12 months",
-                        HS: "Source (SEC XBRL tag, or how the line is computed)"}, left=(HS,))
+                        HS: ("Source (SEC XBRL tag, or how the line is computed)" if company.data_source == "SEC EDGAR"
+                             else "Source (input file, or how the line is computed)")}, left=(HS,))
     for col, d in zip(HC, company.fiscal_years):
         hi.write(hi.a("end", col), d, "input", S.FMT_DATE)
     hi.write(hi.a("end", HL), company.ltm_date, "input", S.FMT_DATE)
@@ -497,6 +526,12 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         "total_assets": "Sum; equal to the Assets tag by construction",
         "total_liabilities_equity": "Sum; equal to LiabilitiesAndStockholdersEquity by construction",
     }
+    if company.data_source != "SEC EDGAR":          # accounts entered in an input workbook
+        computed = {k: v for k, v in sources.items() if k in ("ebitda_reported", "ebitda_adjusted", "ebit_adjusted",
+                                                               "net_income_adjusted", "impairments")}
+        sources = {k: company.sources.get(k, computed.get(k, "")) for k in sources}
+        sources["other_assets"] = "Balancing line: total assets - lines above"
+        sources["other_liabilities"] = "Balancing line: total liabilities and equity - lines above"
     for key, text in sources.items():
         hi.write(hi.a(key, HS), text, "note")
 
@@ -685,7 +720,7 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         co.write(f"{K['name']}{row}", c.name.title())
         co.write(f"{K['ticker']}{row}", c.ticker)
         co.write(f"{K['price']}{row}", price_value(c.ticker, p.quote.price), "input", S.FMT_PRICE)
-        for key, v, fmt in (("shares", c.shares, S.FMT_M), ("debt", c.balance["debt"], S.FMT_M),
+        for key, v, fmt in (("shares", c.shares, S.FMT_M), ("debt", p.debt, S.FMT_M),
                             ("cash", c.balance["cash"], S.FMT_M), ("min", c.balance["minorities"], S.FMT_M),
                             ("revenue", c.ltm["revenue"], S.FMT_M), ("ebitda", c.ltm["ebitda_adjusted"], S.FMT_M),
                             ("ebit", c.ltm["ebit_adjusted"], S.FMT_M), ("ni", c.ltm["net_income_adjusted"], S.FMT_M)):
@@ -696,6 +731,8 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         co.write(f"{K['date']}{row}", c.ltm_date, "input", S.FMT_DATE)
         remarks = [f"{p.quote.source}; {c.filings.get('quarterly') or c.filings.get('annual', '')}"]
         remarks += [w.replace(f"{c.ticker}: ", "") for w in c.warnings]
+        if c.accounting == "IFRS" and c.lease_liabilities:
+            remarks.append(f"debt includes {c.lease_liabilities:,.1f} of lease liabilities (IFRS 16)")
         co.write(f"{K['note']}{row}", " | ".join(remarks), "note")
         row += 1
     last = row - 1
@@ -756,6 +793,58 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
                 co.write(f"{cs}{row}",
                          f'=IFERROR(({cv}{row}-{asm.x("bridge", C)})/{asm.x("diluted_shares", C)},{NM})', fmt=S.FMT_PRICE)
         row += 1
+    prec = res.precedents
+    if prec is not None:
+        row += 1
+        S.band(co.ws, row, "Precedent transactions: multiples paid for whole companies (control premium included)", 12)
+        row += 1
+        S.header(co.ws, row, {"A": "Target", "B": "Date", "C": "Acquirer", "D": "Enterprise value", "E": "Revenue",
+                              "F": "EBITDA", "G": "EV / Revenue", "H": "EV / EBITDA", "I": "Source"}, left=("C", "I"))
+        row += 1
+        p_first = row
+        for deal in prec.deals:
+            co.write(f"A{row}", deal.target)
+            if deal.announced is not None:
+                co.write(f"B{row}", deal.announced, "input", S.FMT_DATE)
+            co.write(f"C{row}", deal.acquirer)
+            co.write(f"D{row}", deal.enterprise_value, "input", S.FMT_M)
+            if deal.revenue is not None:
+                co.write(f"E{row}", deal.revenue, "input", S.FMT_M)
+            if deal.ebitda is not None:
+                co.write(f"F{row}", deal.ebitda, "input", S.FMT_M)
+            co.write(f"G{row}", f'=IF(N(E{row})>0,IF(D{row}/E{row}<={cap_ref},D{row}/E{row},{NM}),{NM})', fmt=S.FMT_X)
+            co.write(f"H{row}", f'=IF(N(F{row})>0,IF(D{row}/F{row}<={cap_ref},D{row}/F{row},{NM}),{NM})', fmt=S.FMT_X)
+            co.write(f"I{row}", deal.source, "note")
+            row += 1
+        p_last = row - 1
+        for key, label, formula in (("p_q3", "3rd quartile", "QUARTILE({p},3)"), ("p_median", "Median", "MEDIAN({p})"),
+                                    ("p_q1", "1st quartile", "QUARTILE({p},1)")):
+            co.rows[key] = row
+            co.write(f"A{row}", label, bold=(key == "p_median"))
+            for col in ("G", "H"):
+                rng = f"{col}{p_first}:{col}{p_last}"
+                co.write(f"{col}{row}", f'=IF(COUNT({rng})=0,{NM},{formula.format(p=rng)})', fmt=S.FMT_X,
+                         bold=(key == "p_median"))
+            row += 1
+        row += 1
+        S.header(co.ws, row, {"A": "Multiple applied", "B": "", "C": "LTM aggregate", "D": "1st quartile",
+                              "E": "Median", "F": "3rd quartile", "G": "EV (1st q.)", "H": "EV (median)",
+                              "I": "EV (3rd q.)", "J": "$/share (1st q.)", "K": "$/share (median)",
+                              "L": "$/share (3rd q.)"})
+        row += 1
+        for key, label, col, aggregate in (("p_ev_revenue", "Precedents: EV / Revenue", "G", f"{K['revenue']}{rt}"),
+                                           ("p_ev_ebitda", "Precedents: EV / EBITDA", "H", f"{K['ebitda']}{rt}")):
+            co.rows[key] = row
+            co.write(f"A{row}", label)
+            co.write(f"C{row}", f"={aggregate}", fmt=S.FMT_M)
+            for q, cm, cv, cs in (("p_q1", "D", "G", "J"), ("p_median", "E", "H", "K"), ("p_q3", "F", "I", "L")):
+                co.write(f"{cm}{row}", f"={col}{co.rows[q]}", fmt=S.FMT_X)
+                co.write(f"{cv}{row}", f'=IFERROR({cm}{row}*$C{row},{NM})', fmt=S.FMT_M)
+                co.write(f"{cs}{row}",
+                         f'=IFERROR(({cv}{row}-{asm.x("bridge", C)})/{asm.x("diluted_shares", C)},{NM})', fmt=S.FMT_PRICE)
+            row += 1
+        co.write(f"A{row}", "Deals entered by the analyst, each with its source. Their multiples include a control "
+                            "premium: compare them with the LBO offer price rather than with the share price.", "note")
     S.widths(co.ws, 34, 13, 18, {"B": 9, "S": 90})
     co.ws.freeze_panes = "C5"
 
@@ -973,6 +1062,9 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         ("LBO: maximum price for a fund (demanding IRR, then target IRR)", f"={lbo.x('mp_price', D)}", f"={lbo.x('mp_price', C)}"),
         ("Current share price", f"={asm.x('price', C)}", f"={asm.x('price', C)}"),
     ]
+    if res.precedents is not None:
+        ff_rows.insert(3, ("Precedent transactions: EV / EBITDA (1st to 3rd quartile)",
+                           f"={co.x('p_ev_ebitda', 'J')}", f"={co.x('p_ev_ebitda', 'L')}"))
     ff_first = r
     for label, low, high in ff_rows:
         sm.write(f"A{r}", label)
@@ -1132,6 +1224,9 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         "dcf.share_multiple": ("Value per share, DCF with exit multiple", dcf, "share", D, S.FMT_PRICE),
         "comps.median_ev_ebitda": ("Median EV / EBITDA of the comparables", co, "median", K["ev_ebitda"], S.FMT_NB3),
         "comps.share_median_ev_ebitda": ("Value per share at the median EV / EBITDA", co, "imp_ev_ebitda", "K", S.FMT_PRICE),
+        "precedents.median_ev_ebitda": ("Median EV / EBITDA of the precedent transactions", co, "p_median", "H", S.FMT_NB3),
+        "precedents.share_median_ev_ebitda": ("Value per share at the precedents' median EV / EBITDA", co, "p_ev_ebitda", "K",
+                                              S.FMT_PRICE),
         "lbo.equity_purchase": ("LBO: price paid for the shares", lbo, "equity_purchase", C, S.FMT_M),
         "lbo.entry_ev": ("LBO: enterprise value at entry", lbo, "entry_ev", C, S.FMT_M),
         "lbo.sponsor_equity": ("LBO: equity from the fund", lbo, "su4", G, S.FMT_M),
@@ -1176,6 +1271,15 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         sheet.ws.page_setup.fitToWidth = 1
         sheet.ws.page_setup.fitToHeight = 0
         sheet.ws.sheet_properties.pageSetUpPr.fitToPage = True
+    for key, row in asm.rows.items():                 # where each assumption lives, for the app's spreadsheet
+        current = getattr(a, key, None)
+        if isinstance(current, list):
+            for i, col in enumerate(PC):
+                registry[f"input.{key}.{i}"] = (ASSUMPTIONS, f"{col}{row}")
+        elif key in a.__dataclass_fields__ and key not in ("n", "notes"):
+            registry[f"input.{key}"] = (ASSUMPTIONS, f"{C}{row}")
+    if company.currency != "USD":
+        relabel(wb, company.currency)
     wb.calculation.fullCalcOnLoad = True
     wb.properties.title = f"{name}: Talanton valuation model"
     wb.properties.creator = f"Talanton {__version__}"

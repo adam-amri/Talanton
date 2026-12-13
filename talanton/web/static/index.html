@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Talanton</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231D1C1A'/%3E%3Cpath d='M8 10h16M16 10v13M11 23h10' stroke='%23F4F2ED' stroke-width='2.4' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/vendor/gridstack.min.css">
+<link rel="stylesheet" href="/static/app.css">
+<script>
+  try { const t = JSON.parse(localStorage.getItem("talanton.theme") || '"auto"'); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="wordmark">Talanton</span>
+    <span class="version" id="version"></span>
+  </div>
+  <button class="source" id="source-btn" type="button" aria-haspopup="menu">
+    <span class="source-name" id="source-name">Loading…</span>
+    <span class="source-kind" id="source-kind"></span>
+    <svg viewBox="0 0 16 16" class="chev" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+  </button>
+  <div class="scenarios" id="scenarios" role="tablist" aria-label="Scenario"></div>
+  <div class="spacer"></div>
+  <span class="busy" id="busy" aria-live="polite"></span>
+  <button class="tool" id="add-btn" type="button" title="Add a block">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg><span>Add block</span>
+  </button>
+  <button class="tool" id="export-btn" type="button" title="Export">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8M5 7l3 3 3-3M3 12v1.5h10V12"/></svg><span>Export</span>
+  </button>
+  <button class="tool icon" id="layout-btn" type="button" title="Layout" aria-label="Layout">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="4.5" height="11"/><rect x="9" y="2.5" width="4.5" height="4.5"/><rect x="9" y="9" width="4.5" height="4.5"/></svg>
+  </button>
+  <button class="tool icon" id="theme-btn" type="button" title="Light or dark" aria-label="Light or dark">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5a5.5 5.5 0 1 0 0 11z" class="fill"/><circle cx="8" cy="8" r="5.5"/></svg>
+  </button>
+</header>
+
+<nav class="pages" id="pages" aria-label="Pages"></nav>
+<div class="status" id="status"></div>
+
+<main>
+  <div class="grid-stack" id="grid"></div>
+</main>
+
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <div class="drawer-head">
+    <h2>Add a block</h2>
+    <button class="tool icon" id="drawer-close" type="button" aria-label="Close"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+  </div>
+  <p class="drawer-hint">Blocks go to the first free place on this page. Drag them by their title, resize them from the bottom-right corner.</p>
+  <div id="library"></div>
+</aside>
+
+<div class="drop" id="drop" aria-hidden="true">
+  <div class="drop-card">
+    <div class="drop-title">Drop an input workbook</div>
+    <div class="drop-sub">An .xlsx in the Talanton format: the target, its peers, the market inputs.</div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status"></div>
+<dialog id="dialog"></dialog>
+<input type="file" id="file-input" accept=".xlsx" hidden>
+
+<script src="/static/vendor/plotly.min.js"></script>
+<script src="/static/vendor/gridstack-all.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

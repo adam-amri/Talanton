@@ -27,9 +27,15 @@ class Comparable:
         return self.quote.price * self.company.shares
 
     @property
+    def debt(self) -> float:
+        """Financial debt, plus lease liabilities under IFRS 16 (their cost is out of EBITDA)."""
+        c = self.company
+        return c.balance["debt"] + (c.lease_liabilities if c.accounting == "IFRS" else 0.0)
+
+    @property
     def enterprise_value(self) -> float:
         b = self.company.balance
-        return self.market_cap + b["debt"] - b["cash"] + b["minorities"]
+        return self.market_cap + self.debt - b["cash"] + b["minorities"]
 
     def multiple(self, name: str, cap: float) -> float | None:
         ltm = self.company.ltm
