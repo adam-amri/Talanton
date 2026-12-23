@@ -1,4 +1,4 @@
-"""Writing the Excel workbook: nine sheets linked by real formulas.
+"""Writing the Excel workbook: up to ten sheets linked by real formulas.
 
 Python only hard-codes published data and assumptions (in blue). Everything
 else is a formula: changing a blue cell recalculates the model. The registry
@@ -17,6 +17,7 @@ from openpyxl.utils import get_column_letter as L
 from .. import __version__
 from ..data.bloomberg import bdp
 from ..engine import BASE, Result
+from ..valuation.merger import MAX_RELATIVE_SIZE
 from ..valuation.sensitivities import STEPS
 from . import styles as S
 
@@ -181,6 +182,7 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         ("fixed_costs", "Fixed costs of the base year", "$m"),
         ("op_liabilities_pct", "Operating current liabilities", "% of revenue"),
         ("tax_rate", "Corporate tax rate", "%"),
+        ("nol_limit", "Past losses usable against a year's taxable profit", "% of profit"),
         ("cost_of_debt", "Pre-tax cost of debt", "%"),
         ("cash_yield", "Yield on cash", "%"),
         ("",),
@@ -195,6 +197,8 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         ("debt_weight", "Weight of debt in the financing", "%"),
         ("wacc", "Weighted average cost of capital (WACC)", "%"),
         ("terminal_growth", "Perpetual growth", "%"),
+        ("ronic_spread", "Return on new investment after the plan, above the WACC", "%"),
+        ("terminal_ronic", "Return on new investment after the plan (RONIC)", "%"),
         ("exit_multiple", "Exit multiple EV/EBITDA (DCF)", "x"),
         ("mid_year", "Mid-year convention (1 = yes, 0 = no)", ""),
         ("",),
@@ -214,6 +218,7 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         ("rcf_size", "Revolving credit facility (RCF), commitment", "x LTM EBITDA"),
         ("rcf_rate", "Interest rate on RCF drawings (0 = senior rate)", "%"),
         ("rcf_fee", "Commitment fee on the undrawn RCF", "%"),
+        ("interest_cap", "Tax-deductible interest, cap (0 = none)", "% of EBITDA"),
         ("exit_multiple_delta", "Exit multiple minus entry multiple", "x"),
         ("target_irr", "IRR targeted by the fund", "%"),
         ("target_irr_high", "Targeted IRR, demanding case", "%"),
@@ -294,6 +299,7 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         ("pretax_income", "Pre-tax income"),
         ("income_tax", "Income tax"),
         ("net_income", "Net income"),
+        ("tax_losses", "Memo: tax losses carried forward"),
         ("#", "Cash flows"),
         ("capex", "Capital expenditure"),
         ("change_nwc", "Change in NWC"),
@@ -336,6 +342,10 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         ("multiple", "Exit multiple EV/EBITDA"),
         ("stub", "Fraction of the first fiscal year still to run"),
         ("end_time", "Time to the end of the plan (years)"),
+        ("ronic", "Return on new investment after the plan (RONIC)"),
+        ("reinvestment", "Share of NOPAT reinvested after the plan (g / RONIC)"),
+        ("reinvestment_last", "  for comparison: last year of the plan"),
+        ("terminal_fcf", "Normalised free cash flow, first year after the plan"),
         ("",),
         ("#", "Enterprise value and value per share"),
         ("method", "Terminal value method"),
@@ -353,6 +363,11 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         ("ev_ebitda", "Implied EV / LTM adjusted EBITDA"),
         ("implied_multiple", "Implied exit multiple"),
         ("implied_g", "Implied perpetual growth"),
+        ("",),
+        ("#", "How much the terminal reinvestment matters: value per share, perpetual growth ($)"),
+        ("share_no_excess", "Growth after the plan creates no value (RONIC = WACC)"),
+        ("share_base", "Base case"),
+        ("share_last_year", "Last year's reinvestment extended for ever (flatters the value)"),
     ], start=5, width=2 + n, unit_col=None)
 
     lbo.layout([
@@ -395,7 +410,10 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         ("rcf_interest", "RCF: interest on drawings and commitment fee"),
         ("fee_amortization", "Amortisation of financing fees (non-cash)"),
         ("pretax", "Pre-tax income"),
+        ("tax_interest", "Interest deducted for tax, after the cap"),
+        ("interest_carry", "Interest above the cap, carried forward"),
         ("tax", "Income tax"),
+        ("tax_losses", "Memo: tax losses carried forward"),
         ("net_income", "Net income"),
         ("capex", "Capital expenditure"),
         ("change_nwc", "Change in NWC"),
@@ -427,6 +445,22 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         ("irr_gross", "IRR before the management plan"),
         ("moic", "Multiple of invested capital of the fund (MOIC)"),
         ("irr", "IRR of the fund"),
+        ("",),
+        ("#", "Same exit without the control premium: the next buyer pays the undisturbed multiple"),
+        ("flat_multiple", "Multiple at today's share price, no premium (plus the delta)"),
+        ("flat_equity", "Equity value at exit"),
+        ("flat_proceeds", "Equity value returned to the fund"),
+        ("irr_flat", "IRR of the fund without premium at exit"),
+        ("",),
+        ("#", "Where the fund's gain comes from"),
+        ("head_gain", "Source of the gain"),
+        ("gain_ebitda", "EBITDA growth, at the entry multiple"),
+        ("gain_multiple", "Change in the multiple"),
+        ("gain_debt", "Net debt repaid"),
+        ("gain_fees", "Fees paid at closing"),
+        ("gain_mip", "Management incentive plan"),
+        ("gain_total", "Gain of the fund"),
+        ("gain_gap", "Check: gain - (proceeds - cheque)"),
         ("",),
         ("#", "Maximum price a fund can pay to reach its IRR"),
         ("mp_irr", "Targeted IRR"),
@@ -492,7 +526,7 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
               "Result: 1 - variable costs - fixed costs / revenue (Projections sheet). It widens when revenue grows "
               "faster than fixed costs: operating leverage.", "note")
     entry("fixed_costs", a.fixed_costs, S.FMT_M)
-    for key in ("op_liabilities_pct", "tax_rate"):
+    for key in ("op_liabilities_pct", "tax_rate", "nol_limit"):
         entry(key, getattr(a, key), S.FMT_PCT)
     for key in ("cost_of_debt", "cash_yield", "risk_free_rate", "equity_risk_premium"):
         entry(key, getattr(a, key), S.FMT_PCT2)
@@ -511,13 +545,17 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
               fmt=S.FMT_PCT2, total=True)
     asm.write(f"D{asm.r('wacc')}", "Equity and after-tax debt, weighted by their share of the financing.", "note")
     entry("terminal_growth", a.terminal_growth, S.FMT_PCT2)
+    entry("ronic_spread", a.ronic_spread, S.FMT_PCT2)
+    asm.write(g("terminal_ronic", C), f"={g('wacc', C)}+{g('ronic_spread', C)}", fmt=S.FMT_PCT2)
+    asm.write(f"D{asm.r('terminal_ronic')}", "Share of operating profit reinvested after the plan = perpetual growth / "
+                                             "RONIC (DCF sheet).", "note")
     entry("mid_year", a.mid_year, S.FMT_INT)
     for key, fmt in (("acquisition_premium", S.FMT_PCT), ("senior_leverage", S.FMT_X), ("senior_rate", S.FMT_PCT2),
                      ("senior_amortization", S.FMT_PCT), ("cash_sweep", S.FMT_PCT), ("sub_leverage", S.FMT_X),
                      ("sub_rate", S.FMT_PCT2), ("sub_pik_rate", S.FMT_PCT2), ("min_cash", S.FMT_M),
                      ("transaction_fees", S.FMT_PCT), ("financing_fees", S.FMT_PCT),
                      ("fee_amortization_years", S.FMT_INT), ("rcf_size", S.FMT_X), ("rcf_rate", S.FMT_PCT2),
-                     ("rcf_fee", S.FMT_PCT2), ("exit_multiple_delta", S.FMT_X), ("target_irr", S.FMT_PCT),
+                     ("rcf_fee", S.FMT_PCT2), ("interest_cap", S.FMT_PCT), ("exit_multiple_delta", S.FMT_X), ("target_irr", S.FMT_PCT),
                      ("target_irr_high", S.FMT_PCT), ("mip_share", S.FMT_PCT), ("mip_hurdle", S.FMT_PCT),
                      ("wacc_step", S.FMT_PCT2), ("growth_step", S.FMT_PCT2),
                      ("multiple_step", S.FMT_X), ("premium_step", S.FMT_PCT), ("multiple_cap", S.FMT_X)):
@@ -645,6 +683,7 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
     pr.write(pr.a("variable_costs", PB), f"={pr.a('revenue', PB)}-{pr.a('ebitda', PB)}-{pr.a('fixed_costs', PB)}",
              fmt=S.FMT_M)
     g = pr.a
+    pr.write(g("tax_losses", PB), "=0", fmt=S.FMT_M)            # opening losses: none assumed
     for i, col in enumerate(PC):
         p = PB if i == 0 else PC[i - 1]
         pr.write(g("end", col), f"=EDATE({g('end', p)},12)", fmt=S.FMT_DATE)
@@ -660,7 +699,9 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         pr.write(g("interest_expense", col), f"={g('debt', p)}*{asm.x('cost_of_debt', C)}", fmt=S.FMT_M)
         pr.write(g("interest_income", col), f"={g('cash', p)}*{asm.x('cash_yield', C)}", fmt=S.FMT_M)
         pr.write(g("pretax_income", col), f"={g('ebit', col)}-{g('interest_expense', col)}+{g('interest_income', col)}", fmt=S.FMT_M)
-        pr.write(g("income_tax", col), f"=MAX(0,{g('pretax_income', col)})*{asm.x('tax_rate', C)}", fmt=S.FMT_M)
+        used = f"MIN({g('tax_losses', p)},{asm.x('nol_limit', C)}*MAX(0,{g('pretax_income', col)}))"
+        pr.write(g("income_tax", col), f"=(MAX(0,{g('pretax_income', col)})-{used})*{asm.x('tax_rate', C)}", fmt=S.FMT_M)
+        pr.write(g("tax_losses", col), f"={g('tax_losses', p)}-{used}+MAX(0,-{g('pretax_income', col)})", fmt=S.FMT_M)
         pr.write(g("net_income", col), f"={g('pretax_income', col)}-{g('income_tax', col)}", fmt=S.FMT_M, total=True)
         pr.write(g("capex", col), f"={g('revenue', col)}*{asm.x('capex_pct', col)}", fmt=S.FMT_M)
         pr.write(g("change_nwc", col), f"={g('nwc', col)}-{g('nwc', p)}", fmt=S.FMT_M)
@@ -724,12 +765,27 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         dcf.write(g("price", col), f"={asm.x('price', C)}", "link", S.FMT_PRICE)
         dcf.write(g("upside", col), f"={g('share', col)}/{g('price', col)}-1", fmt=S.FMT_PCT)
         dcf.write(g("ev_ebitda", col), f"={g('ev', col)}/{hi.x('ebitda_adjusted', HL)}", fmt=S.FMT_X)
-    dcf.write(g("tv", C), f"={g('fcf', PN)}*(1+{g('g', C)})/({w}-{g('g', C)})", fmt=S.FMT_M)
+    nopat_n, g_c = g("nopat", PN), g("g", C)
+    dcf.write(g("ronic", C), f"={asm.x('terminal_ronic', C)}", "link", S.FMT_PCT2)
+    dcf.write(g("reinvestment", C), f"=MAX(0,{g_c})/{g('ronic', C)}", fmt=S.FMT_PCT)
+    dcf.write(g("reinvestment_last", C), f"=IF({nopat_n}>0,1-{g('fcf', PN)}/{nopat_n},{NM})", fmt=S.FMT_PCT)
+    dcf.write(g("terminal_fcf", C), f"={nopat_n}*(1+{g_c})*(1-{g('reinvestment', C)})", fmt=S.FMT_M)
+    dcf.write(g("tv", C), f"={g('terminal_fcf', C)}/({w}-{g_c})", fmt=S.FMT_M)
+    bridge_share = f"{g('factor', PN)}-{g('bridge', C)})/{g('shares', C)}"
+    dcf.write(g("share_no_excess", C),
+              f"=({g('pv_fcf', C)}+{nopat_n}*(1+{g_c})*(1-MAX(0,{g_c})/{w})/({w}-{g_c})*{bridge_share}", fmt=S.FMT_PRICE)
+    dcf.write(g("share_base", C), f"={g('share', C)}", fmt=S.FMT_PRICE, bold=True)
+    dcf.write(g("share_last_year", C),
+              f"=({g('pv_fcf', C)}+{g('fcf', PN)}*(1+{g_c})/({w}-{g_c})*{bridge_share}", fmt=S.FMT_PRICE)
     dcf.write(g("pv_tv", C), f"={g('tv', C)}*{g('factor', PN)}", fmt=S.FMT_M)
     dcf.write(g("tv", D), f"={pr.x('ebitda', PN)}*{g('multiple', C)}", fmt=S.FMT_M)
     dcf.write(g("pv_tv", D), f"={g('tv', D)}/(1+{w})^{g('end_time', C)}", fmt=S.FMT_M)
     dcf.write(g("implied_multiple", C), f"={g('tv', C)}/{pr.x('ebitda', PN)}", fmt=S.FMT_X)
-    dcf.write(g("implied_g", D), f"=({g('tv', D)}*{w}-{g('fcf', PN)})/({g('tv', D)}+{g('fcf', PN)})", fmt=S.FMT_PCT2)
+    # growth x such that NOPAT x (1 + x) x (1 - x / RONIC) / (WACC - x) = terminal value: a quadratic in x
+    qa, qb = f"({nopat_n}/{g('ronic', C)})", f"({g('tv', D)}+{nopat_n}*(1-1/{g('ronic', C)}))"
+    qc = f"({g('tv', D)}*{w}-{nopat_n})"
+    dcf.write(g("implied_g", D), f"=IFERROR(IF({qc}<0,{qc}/({g('tv', D)}+{nopat_n}),"
+                                 f"({qb}-SQRT({qb}*{qb}-4*{qa}*{qc}))/(2*{qa})),{NM})", fmt=S.FMT_PCT2)
     S.widths(dcf.ws, 46, 4, 2 + n, {c: 18 for c in PC})
     dcf.ws.freeze_panes = "C5"
 
@@ -738,14 +794,15 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
              "Millions of dollars, last-twelve-month (LTM) aggregates. EBITDA and EBIT before asset impairments. "
              "\"n.m.\": multiple not meaningful (negative denominator or multiple above the cap).")
     K = dict(zip(("name", "ticker", "price", "shares", "cap", "debt", "cash", "min", "ev", "revenue",
-                  "ebitda", "ebit", "ni", "ev_revenue", "ev_ebitda", "ev_ebit", "pe", "date", "note"),
-                 "ABCDEFGHIJKLMNOPQRS"))
+                  "ebitda", "ebit", "ni", "ev_revenue", "ev_ebitda", "ev_ebit", "pe", "date", "basic", "options",
+                  "strike", "rsus", "note"), "ABCDEFGHIJKLMNOPQRSTUVW"))
     S.header(co.ws, 4, {K["name"]: "Company", K["ticker"]: "Ticker", K["price"]: "Price ($)",
-                        K["shares"]: "Shares (m)", K["cap"]: "Market cap", K["debt"]: "Financial debt",
+                        K["shares"]: "Diluted sh. (m)", K["cap"]: "Market cap", K["debt"]: "Financial debt",
                         K["cash"]: "Cash", K["min"]: "Minorities", K["ev"]: "Enterprise value",
                         K["revenue"]: "Revenue", K["ebitda"]: "EBITDA", K["ebit"]: "EBIT", K["ni"]: "Net income",
                         K["ev_revenue"]: "EV / Revenue", K["ev_ebitda"]: "EV / EBITDA", K["ev_ebit"]: "EV / EBIT",
-                        K["pe"]: "P/E", K["date"]: "LTM to", K["note"]: "Source and remarks"},
+                        K["pe"]: "P/E", K["date"]: "LTM to", K["basic"]: "Shares (m)",
+                        K["options"]: "Options (m)", K["strike"]: "Strike ($)", K["rsus"]: "RSUs (m)", K["note"]: "Source and remarks"},
              left=(K["ticker"], K["note"]))
     peers = res.comps.peers
     first, row = 5, 5
@@ -764,11 +821,15 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         co.write(f"{K['name']}{row}", c.name.title())
         co.write(f"{K['ticker']}{row}", c.ticker)
         co.write(f"{K['price']}{row}", price_value(c.ticker, p.quote.price), "input", S.FMT_PRICE)
-        for key, v, fmt in (("shares", c.shares, S.FMT_M), ("debt", p.debt, S.FMT_M),
+        for key, v, fmt in (("basic", c.shares, S.FMT_M), ("options", c.options, S.FMT_NB3),
+                            ("strike", c.option_strike, S.FMT_PRICE), ("rsus", c.rsus, S.FMT_NB3), ("debt", p.debt, S.FMT_M),
                             ("cash", c.balance["cash"], S.FMT_M), ("min", c.balance["minorities"], S.FMT_M),
                             ("revenue", c.ltm["revenue"], S.FMT_M), ("ebitda", c.ltm["ebitda_adjusted"], S.FMT_M),
                             ("ebit", c.ltm["ebit_adjusted"], S.FMT_M), ("ni", c.ltm["net_income_adjusted"], S.FMT_M)):
             co.write(f"{K[key]}{row}", v, "input", fmt)
+        px = f"{K['price']}{row}"
+        co.write(f"{K['shares']}{row}", f"={K['basic']}{row}+{K['rsus']}{row}+IF({px}>0,MAX(0,{K['options']}{row}"
+                                        f"*(1-{K['strike']}{row}/{px})),0)", fmt=S.FMT_M)
         co.write(f"{K['cap']}{row}", f"={K['price']}{row}*{K['shares']}{row}", fmt=S.FMT_M)
         co.write(f"{K['ev']}{row}", f"={K['cap']}{row}+{K['debt']}{row}-{K['cash']}{row}+{K['min']}{row}", fmt=S.FMT_M)
         multiples(row)
@@ -889,7 +950,7 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
             row += 1
         co.write(f"A{row}", "Deals entered by the analyst, each with its source. Their multiples include a control "
                             "premium: compare them with the LBO offer price rather than with the share price.", "note")
-    S.widths(co.ws, 34, 13, 18, {"B": 9, "S": 90})
+    S.widths(co.ws, 34, 13, 22, {"B": 9, "W": 90})
     co.ws.freeze_panes = "C5"
 
     if res.comps.stats["ev_ebitda"]["median"] is not None and "exit_multiple" not in res.overrides:
@@ -960,7 +1021,15 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         lbo.write(g("pretax", col),
                   f"={g('ebit', col)}-{g('senior_interest', col)}-{g('sub_interest', col)}-{g('sub_pik', col)}"
                   f"-{g('rcf_interest', col)}-{g('fee_amortization', col)}", fmt=S.FMT_M)
-        lbo.write(g("tax", col), f"=MAX(0,{g('pretax', col)})*{asm.x('tax_rate', C)}", fmt=S.FMT_M)
+        pool = (f"({g('senior_interest', col)}+{g('sub_interest', col)}+{g('sub_pik', col)}+{g('rcf_interest', col)}"
+                f"+{g('fee_amortization', col)}+{g('interest_carry', p)})")
+        cap = asm.x("interest_cap", C)
+        lbo.write(g("tax_interest", col), f"=IF({cap}>0,MIN({pool},{cap}*MAX(0,{g('ebitda', col)})),{pool})", fmt=S.FMT_M)
+        lbo.write(g("interest_carry", col), f"={pool}-{g('tax_interest', col)}", fmt=S.FMT_M)
+        taxable = f"({g('ebit', col)}-{g('tax_interest', col)})"
+        used = f"MIN({g('tax_losses', p)},{asm.x('nol_limit', C)}*MAX(0,{taxable}))"
+        lbo.write(g("tax", col), f"=(MAX(0,{taxable})-{used})*{asm.x('tax_rate', C)}", fmt=S.FMT_M)
+        lbo.write(g("tax_losses", col), f"={g('tax_losses', p)}-{used}+MAX(0,-{taxable})", fmt=S.FMT_M)
         lbo.write(g("net_income", col), f"={g('pretax', col)}-{g('tax', col)}", fmt=S.FMT_M)
         lbo.write(g("fcf", col),
                   f"={g('net_income', col)}+{g('sub_pik', col)}+{g('fee_amortization', col)}+{g('da', col)}"
@@ -987,7 +1056,8 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         lbo.write(g("coverage", col), f"=IF({interest}>0,{g('ebitda', col)}/{interest},{NM})", fmt=S.FMT_X)
     lbo.write(g("senior_end", P1), f"={senior0}", fmt=S.FMT_M, total=True)
     lbo.write(g("sub_end", P1), f"={sub0}", fmt=S.FMT_M)
-    lbo.write(g("rcf_end", P1), "=0", fmt=S.FMT_M)              # undrawn at closing
+    for key in ("rcf_end", "interest_carry", "tax_losses"):     # undrawn, and nothing carried forward, at closing
+        lbo.write(g(key, P1), "=0", fmt=S.FMT_M)
     lbo.write(g("cash_end", P1), f"={g('su5', C)}", fmt=S.FMT_M)
     lbo.write(g("leverage", P1), f"=({g('senior_end', P1)}+{g('sub_end', P1)})/{g('ltm_ebitda', C)}", fmt=S.FMT_X)
 
@@ -1008,6 +1078,24 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
               fmt=S.FMT_PCT)
     lbo.write(g("moic", C), f"={g('sponsor_proceeds', C)}/{sponsor}", fmt=S.FMT_X2, bold=True)
     lbo.write(g("irr", C), f"=IF({g('moic', C)}>0,{g('moic', C)}^(1/{duration})-1,{NM})", fmt=S.FMT_PCT, bold=True)
+
+    lbo.write(g("flat_multiple", C), f"=({asm.x('market_cap', C)}+{g('net_debt', C)})/{g('ltm_ebitda', C)}"
+                                     f"+{asm.x('exit_multiple_delta', C)}", fmt=S.FMT_X)
+    lbo.write(g("flat_equity", C), f"={g('exit_ebitda', C)}*{g('flat_multiple', C)}-{g('exit_liabilities', C)}", fmt=S.FMT_M)
+    lbo.write(g("flat_proceeds", C), f"={g('flat_equity', C)}-{asm.x('mip_share', C)}*MAX(0,{g('flat_equity', C)}"
+                                     f"-{g('mip_threshold', C)})", fmt=S.FMT_M)
+    lbo.write(g("irr_flat", C), f"=IF({g('flat_proceeds', C)}>0,({g('flat_proceeds', C)}/{sponsor})^(1/{duration})-1,{NM})",
+              fmt=S.FMT_PCT, bold=True)
+    S.header(lbo.ws, lbo.r("head_gain"), {"A": "Source of the gain", "B": "", C: "$m", D: "% of the gain"})
+    for key, formula in (
+            ("gain_ebitda", f"=({g('exit_ebitda', C)}-{g('ltm_ebitda', C)})*{g('entry_multiple', C)}"),
+            ("gain_multiple", f"=({g('exit_multiple', C)}-{g('entry_multiple', C)})*{g('exit_ebitda', C)}"),
+            ("gain_debt", f"={senior0}+{sub0}-{g('su5', C)}-({g('exit_liabilities', C)}-{g('other', C)})"),
+            ("gain_fees", f"=-({g('su3', C)}+{g('su4', C)})"), ("gain_mip", f"=-{g('mip', C)}")):
+        lbo.write(g(key, C), formula, fmt=S.FMT_M)
+        lbo.write(g(key, D), f"=IF({g('gain_total', C)}>0,{g(key, C)}/{g('gain_total', C)},{NM})", fmt=S.FMT_PCT)
+    lbo.write(g("gain_total", C), f"=SUM({g('gain_ebitda', C)}:{g('gain_mip', C)})", fmt=S.FMT_M, total=True)
+    lbo.write(g("gain_gap", C), f"={g('gain_total', C)}-({g('sponsor_proceeds', C)}-{sponsor})", fmt=S.FMT_M)
 
     options, strike = asm.x("options", C), asm.x("option_strike", C)
     for col, irr_key in ((C, "target_irr"), (D, "target_irr_high")):
@@ -1064,7 +1152,8 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         for col in VAL:
             se.write(f"{col}{t + i}",
                      f"=(SUMPRODUCT({fcf_r}*{weight_r}/(1+$B{t + i})^{time_r})"
-                     f"+{dcf.x('fcf', PN)}*(1+{col}${t})/($B{t + i}-{col}${t})/(1+$B{t + i})^{dcf.x('time', PN)}"
+                     f"+{dcf.x('nopat', PN)}*(1+{col}${t})*(1-MAX(0,{col}${t})/($B{t + i}+{asm.x('ronic_spread', C)}))"
+                     f"/($B{t + i}-{col}${t})/(1+$B{t + i})^{dcf.x('time', PN)}"
                      f"-{bridge})/{shares}", fmt=S.FMT_PRICE)
 
     t = table("t2", 12, "Value per share ($), DCF with exit multiple", "WACC \\ exit multiple")
@@ -1119,7 +1208,7 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
             ("#", "Deal terms (blue: edit them)"),
             ("acquirer", "Acquirer"),
             ("acq_price", "Acquirer share price ($)"),
-            ("acq_shares", "Acquirer shares outstanding (millions)"),
+            ("acq_shares", "Acquirer diluted shares (millions)"),
             ("acq_ni", "Acquirer adjusted net income, LTM"),
             ("acq_ebitda", "Acquirer adjusted EBITDA, LTM"),
             ("acq_net_debt", "Acquirer net debt and minorities"),
@@ -1171,6 +1260,7 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
             ("pf_net_debt", "Pro forma net debt and minorities"),
             ("pf_ebitda", "Pro forma adjusted EBITDA, LTM, with synergies"),
             ("pf_leverage", "Pro forma net debt / EBITDA"),
+            ("relative_size", "Price paid / market capitalisation of the acquirer"),
         ], start=4, width=4, unit_col=None)
         mg.title(f"{acq.company.name} acquires {name}: accretion / dilution and purchase price allocation",
                  "Millions of dollars. First-pass analysis on last-twelve-month earnings. Change the blue cells.")
@@ -1179,7 +1269,7 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         mg.write(g("acquirer", C), f"{acq_c.name} ({acq_c.ticker})", bold=True)
         for key, value, fmt, why in (
                 ("acq_price", acq.quote.price, S.FMT_PRICE, acq.quote.source),
-                ("acq_shares", acq_c.shares, S.FMT_M, "Comps sheet."),
+                ("acq_shares", acq.diluted_shares, S.FMT_M, "Comps sheet."),
                 ("acq_ni", acq_c.ltm["net_income_adjusted"], S.FMT_M, "Comps sheet."),
                 ("acq_ebitda", acq_c.ltm["ebitda_adjusted"], S.FMT_M, "Comps sheet."),
                 ("acq_net_debt", acq_c.balance["debt"] - acq_c.balance["cash"] + acq_c.balance["minorities"], S.FMT_M,
@@ -1232,6 +1322,7 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
                             f"+{g('new_debt', C)}", S.FMT_M),
             "pf_ebitda": (f"={g('acq_ebitda', C)}+{hi.x('ebitda_adjusted', HL)}+{g('synergies', C)}", S.FMT_M),
             "pf_leverage": (f"=IF({g('pf_ebitda', C)}>0,{g('pf_net_debt', C)}/{g('pf_ebitda', C)},{NM})", S.FMT_X),
+            "relative_size": (f"={g('equity_purchase', C)}/({g('acq_price', C)}*{g('acq_shares', C)})", S.FMT_PCT),
         }
         bold = {"equity_purchase", "goodwill", "pf_eps", "accretion", "cash_accretion"}
         for key, (formula, fmt) in formulas.items():
@@ -1299,6 +1390,7 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         ("lbo_equity", "Share of equity in the financing"),
         ("lbo_moic", "Multiple of invested capital (MOIC)"),
         ("lbo_irr", "IRR of the fund"),
+        ("lbo_irr_flat", "IRR if the next buyer pays no control premium"),
         ("",),
         ("#", "Reliability of the model"),
         ("status", "Consistency checks"),
@@ -1310,7 +1402,8 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
     for key, ref, fmt in (("lbo_premium", lbo.x("premium", C), S.FMT_PCT), ("lbo_price", lbo.x("offer_price", C), S.FMT_PRICE),
                           ("lbo_multiple", lbo.x("entry_multiple", C), S.FMT_X), ("lbo_leverage", lbo.x("leverage", P1), S.FMT_X),
                           ("lbo_equity", lbo.x("su5", G), S.FMT_PCT), ("lbo_moic", lbo.x("moic", C), S.FMT_X2),
-                          ("lbo_irr", lbo.x("irr", C), S.FMT_PCT)):
+                          ("lbo_irr", lbo.x("irr", C), S.FMT_PCT),
+                          ("lbo_irr_flat", lbo.x("irr_flat", C), S.FMT_PCT)):
         sm.write(sm.a(key, "B"), f"={ref}", "link", fmt)
     for line in res.sources:
         sm.write(f"A{r}", line, "note")
@@ -1369,8 +1462,16 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
           "Otherwise the terminal value is meaningless.", S.FMT_PCT2)
     check("LBO: positive equity from the fund", f"={lbo.x('su4', G)}", 0, ">", "ERROR",
           "A negative cheque means debt exceeds the price paid.", S.FMT_M)
+    check("LBO: the sources of the gain add up (gap)", f"=ABS({lbo.x('gain_gap', C)})", 0.5, "<", "ERROR",
+          "EBITDA growth + multiple + debt repaid - fees - management plan = gain of the fund.", S.FMT_NB)
     S.band(ck.ws, r, "Points of judgment", 5)
     r += 1
+    check("DCF: share of NOPAT reinvested after the plan", f"={dcf.x('reinvestment', C)}", 1, "<", "WARNING",
+          "Perpetual growth / RONIC. At 100% the terminal cash flow is zero: growth is above the return earned.", S.FMT_PCT)
+    if mg is not None:
+        check("Merger: price paid / market capitalisation of the acquirer", f"={mg.x('relative_size', C)}",
+              MAX_RELATIVE_SIZE, "<=", "WARNING",
+              "Above 50%, this is a merger of equals or a reverse takeover: pick a larger acquirer.", S.FMT_PCT)
     check("LBO: management hurdle below the fund's targeted IRR",
           f"={asm.x('target_irr', C)}-{asm.x('mip_hurdle', C)}", 0, ">=", "WARNING",
           "The maximum-price formula assumes the fund clears the hurdle at its targeted IRR.", S.FMT_PCT2)
@@ -1437,6 +1538,8 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         "market.diluted_shares": ("Diluted shares", asm, "diluted_shares", C, "0.0000"),
         "dcf.wacc": ("WACC", asm, "wacc", C, "0.0000%"),
         "dcf.fcf_end": ("Free cash flow, last year", dcf, "fcf", PN, S.FMT_M),
+        "dcf.terminal_fcf": ("Normalised free cash flow after the plan", dcf, "terminal_fcf", C, S.FMT_M),
+        "dcf.share_no_excess": ("Value per share if RONIC = WACC", dcf, "share_no_excess", C, S.FMT_PRICE),
         "dcf.ev_gordon": ("Enterprise value, DCF with perpetual growth", dcf, "ev", C, S.FMT_M),
         "dcf.ev_multiple": ("Enterprise value, DCF with exit multiple", dcf, "ev", D, S.FMT_M),
         "dcf.share_gordon": ("Value per share, DCF with perpetual growth", dcf, "share", C, S.FMT_PRICE),
@@ -1455,6 +1558,10 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
         "lbo.irr": ("LBO: IRR, net of the management plan", lbo, "irr", C, "0.0000%"),
         "lbo.irr_gross": ("LBO: IRR before the management plan", lbo, "irr_gross", C, "0.0000%"),
         "lbo.mip": ("LBO: management incentive plan at exit", lbo, "mip", C, S.FMT_M),
+        "lbo.irr_no_premium": ("LBO: IRR without premium at exit", lbo, "irr_flat", C, "0.0000%"),
+        "lbo.gain_ebitda": ("LBO: gain from EBITDA growth", lbo, "gain_ebitda", C, S.FMT_M),
+        "lbo.gain_debt": ("LBO: gain from debt repayment", lbo, "gain_debt", C, S.FMT_M),
+        "lbo.tax_total": ("LBO: income tax over the plan", None, None, None, S.FMT_M),
         "lbo.max_price_target": ("LBO: maximum price per share, target IRR", lbo, "mp_price", C, S.FMT_PRICE),
         "lbo.max_price_high": ("LBO: maximum price per share, demanding IRR", lbo, "mp_price", D, S.FMT_PRICE),
         "merger.pro_forma_eps": ("Merger: pro forma EPS, reported", mg, "pf_eps", C, S.FMT_PRICE),
@@ -1468,9 +1575,10 @@ def build_workbook(res: Result, generated_on: date) -> tuple[Workbook, dict[str,
     for key, value in points.items():
         label, sheet, line, col, fmt = places[key]
         ck.write(f"A{r}", label)
-        if sheet is None:                               # total debt: computed here, from two lines of the LBO sheet
+        if sheet is None:                               # computed here, from several cells of the LBO sheet
             registry[key] = (CHECKS, f"B{r}")
-            ck.write(f"B{r}", f"={lbo.x('senior_end', LN)}+{lbo.x('sub_end', LN)}+{lbo.x('rcf_end', LN)}", "link", fmt)
+            ck.write(f"B{r}", (f"=SUM({lbo.xr('tax', L1, LN)})" if key == "lbo.tax_total" else
+                               f"={lbo.x('senior_end', LN)}+{lbo.x('sub_end', LN)}+{lbo.x('rcf_end', LN)}"), "link", fmt)
         else:
             registry[key] = (sheet.name, f"{col}{sheet.r(line)}")
             ck.write(f"B{r}", f"={sheet.x(line, col)}", "link", fmt)

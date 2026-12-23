@@ -25,6 +25,9 @@ from .comps import Comparable
 from .lbo import equity_purchase_at
 
 
+MAX_RELATIVE_SIZE = 0.5          # above this, the "acquirer" is doing a merger of equals or a reverse takeover
+
+
 @dataclass
 class MergerTerms:
     premium: float = 0.30            # over the target's share price
@@ -66,6 +69,7 @@ class Merger:
     pro_forma_net_debt: float
     pro_forma_ebitda: float
     pro_forma_leverage: float
+    relative_size: float             # price paid / market capitalisation of the acquirer
 
 
 def compute_merger(acquirer: Comparable, target: Company, a: Assumptions, terms: MergerTerms) -> Merger:
@@ -75,7 +79,8 @@ def compute_merger(acquirer: Comparable, target: Company, a: Assumptions, terms:
         raise ValueError("stock_pct must be between 0 and 1.")
     acq = acquirer.company
     ni_a, ni_t = acq.ltm["net_income_adjusted"], target.ltm["net_income_adjusted"]
-    if acquirer.quote.price <= 0 or acq.shares <= 0:
+    acq_shares = acquirer.diluted_shares
+    if acquirer.quote.price <= 0 or acq_shares <= 0:
         raise ValueError("The acquirer needs a positive share price and share count.")
     offer = a.price * (1 + terms.premium)
     equity_purchase = equity_purchase_at(offer, a)
@@ -95,8 +100,8 @@ def compute_merger(acquirer: Comparable, target: Company, a: Assumptions, terms:
     amortization = step_up / terms.intangible_life if terms.intangible_life > 0 else 0.0
     cash_ni = ni_a + ni_t + terms.synergies * after_tax - interest
     pf_ni = cash_ni - amortization * after_tax
-    pf_shares = acq.shares + new_shares
-    eps_a = ni_a / acq.shares
+    pf_shares = acq_shares + new_shares
+    eps_a = ni_a / acq_shares
     pf_eps = pf_ni / pf_shares
     cash_eps = cash_ni / pf_shares
     breakeven = (eps_a * pf_shares - ni_a - ni_t + interest + amortization * after_tax) / after_tax
@@ -115,4 +120,5 @@ def compute_merger(acquirer: Comparable, target: Company, a: Assumptions, terms:
         cash_eps=cash_eps, cash_accretion=cash_eps / eps_a - 1 if eps_a > 0 else float("nan"),
         breakeven_synergies=breakeven, pro_forma_net_debt=net_debt, pro_forma_ebitda=ebitda,
         pro_forma_leverage=net_debt / ebitda if ebitda > 0 else float("nan"),
+        relative_size=equity_purchase / acquirer.market_cap,
     )

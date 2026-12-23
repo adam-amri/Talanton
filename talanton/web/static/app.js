@@ -348,10 +348,42 @@ B.lbo = {
         L("Acquisition debt / EBITDA", F.x(l.leverage)),
         L("Fund equity", `${F.money(l.sponsor)} · ${F.pct(l.sponsor / l.uses, 0)}`),
         L(`Exit after ${a.holding_period} years at`, F.x(l.exit_multiple)),
+        L(`IRR if resold at ${F.x(l.undisturbed_multiple)}, without premium`, F.pct(l.irr_no_premium)),
         L(`Management plan (${F.pct(a.mip_share, 0)} above ${F.pct(a.mip_hurdle, 0)})`, `${F.money(l.mip)} · IRR before ${F.pct(l.irr_gross)}`),
         L("Revolver drawn at most", `${F.money(Math.max(0, ...l.rcf_end))} of ${F.money(l.rcf_limit)}`),
         L(`Max price for ${F.pct(k.target_irr, 0)} IRR`, F.ps(k.max_price), "total"),
         L(`Max price for ${F.pct(k.target_irr_high, 0)} IRR`, F.ps(k.max_price_high))));
+  },
+};
+
+B.value_creation = {
+  title: "Where the fund's gain comes from", group: "LBO", w: 6, h: 6, desc: "EBITDA growth, multiple, debt repaid, less fees and the management plan.",
+  render(body, d) {
+    const g = d.lbo.gain, [c1, c2] = C(), pct = (v) => g.total > 0 ? ` · ${F.pct(v / g.total, 0)}` : "";
+    setSub(body, `${sym()} millions · fund equity ${F.money(d.lbo.sponsor)} becomes ${F.money(d.lbo.sponsor_proceeds)}`);
+    const y = [g.ebitda, g.multiple, g.debt, g.fees, g.mip, g.total];
+    plot(chartBody(body), [{
+      type: "waterfall", orientation: "v", measure: ["relative", "relative", "relative", "relative", "relative", "total"],
+      x: ["EBITDA growth", "Multiple", "Debt repaid", "Fees", "Management plan", "Gain of the fund"],
+      y, connector: { line: { color: css("--rule-2"), width: 1 } },
+      increasing: { marker: { color: c1 } }, decreasing: { marker: { color: c2 } }, totals: { marker: { color: css("--ink-2") } },
+      text: y.map((v, i) => F.m(v) + (i < 3 && v ? pct(v) : "")), textposition: "outside", cliponaxis: false,
+      textfont: { family: "Plex Sans", size: 11, color: css("--ink-2") }, hovertemplate: "%{x}: %{y:,.0f}<extra></extra>",
+    }], { margin: { t: 26, b: 34 } });
+  },
+};
+
+B.terminal = {
+  title: "What the terminal value assumes", group: "DCF", w: 6, h: 5, desc: "Growth after the plan has to be paid for: how much is reinvested, and what it changes.",
+  render(body, d) {
+    const x = d.dcf, a = d.assumptions, p = d.kpi.price;
+    const row = (label, ronic, share, strong) => ({ cls: strong ? "strong" : "", cells: [label, ronic, F.ps(share), F.gap(share, p)] });
+    setSub(body, `perpetual growth ${F.pct(a.terminal_growth, 1)} · ${F.pct(x.reinvestment, 0)} of operating profit reinvested`);
+    body.replaceChildren(table(["", "Return on new investment", "Per share", ""], [
+      row("Growth creates no value", F.pct(a.wacc, 1), x.share_no_excess),
+      row("Base case", F.pct(x.ronic, 1), x.share_gordon, true),
+      row("Last year's reinvestment, for ever", isNum(x.reinvestment_last) && x.reinvestment_last > 0 ? F.pct(a.terminal_growth / x.reinvestment_last, 0) : "n.m.", x.share_last_year)]),
+      h("p", { style: "color:var(--ink-3);font-size:12px;margin:10px 0 0" }, "The last line is the shortcut many models take. It assumes a return on new investment that few companies keep for ever."));
   },
 };
 
@@ -391,7 +423,7 @@ B.schedule = {
     const l = d.lbo;
     const r = (label, v, cls) => ({ cls, cells: [label, ...v.map((x) => F.m(x, 1))] });
     body.replaceChildren(table(["", ...l.years], [r("Cash available for debt", l.fcf, "strong"), r("Senior interest", l.senior_interest), r("Subordinated cash interest", l.sub_interest),
-      r("PIK interest", l.sub_pik), r("Revolver interest and fee", l.rcf_interest), r("Financing fees amortised (non-cash)", l.fee_amortization),
+      r("PIK interest", l.sub_pik), r("Revolver interest and fee", l.rcf_interest), r("Interest above the tax cap, carried forward", l.interest_carry), r("Income tax", l.tax), r("Financing fees amortised (non-cash)", l.fee_amortization),
       r("Mandatory amortisation", l.amortization), r("Revolver drawn (+) / repaid (-)", l.rcf_end.map((v, i) => v - (i ? l.rcf_end[i - 1] : 0))),
       r("Cash sweep", l.sweep), r("Senior debt, end", l.senior_end, "sep strong"),
       r("Subordinated debt, end", l.sub_end), r("Revolver, end", l.rcf_end), r("Cash, end", l.cash_end)]));
@@ -466,6 +498,7 @@ B.merger = {
         h("div", { class: "kpi" }, h("div", { class: "kpi-label" }, "New goodwill"), h("div", { class: "kpi-value" }, F.money(m.goodwill)), h("div", { class: "kpi-note" }, `step-up ${F.money(m.step_up)}, ${F.money(m.amortization)}/yr`)),
         h("div", { class: "kpi" }, h("div", { class: "kpi-label" }, "Break-even synergies"), h("div", { class: "kpi-value" }, F.money(m.breakeven)), h("div", { class: "kpi-note" }, "pre-tax, run rate")),
         h("div", { class: "kpi" }, h("div", { class: "kpi-label" }, "Pro forma leverage"), h("div", { class: "kpi-value" }, F.x(m.leverage)), h("div", { class: "kpi-note" }, `${F.n(m.new_shares, 1)}m new shares`))),
+      m.too_small ? h("div", { class: "kpi-note down", style: "padding-bottom:6px" }, `The price paid is ${F.pct(m.relative_size, 0)} of the acquirer's market value: pick a larger acquirer, or read this as a merger of equals.`) : null,
       pl)); body.classList.remove("chart");
     plot(pl, [{ type: "scatter", mode: "lines+markers", x: m.curve.map((p) => p[0]), y: m.curve.map((p) => p[1]), line: { color: c1, width: 2 }, marker: { size: 6, color: m.curve.map((p) => p[1] >= 0 ? c1 : c2) },
       hovertemplate: "%{x:.0%} in stock: %{y:+.1%}<extra></extra>" }],
@@ -771,15 +804,29 @@ function parseTyped(text, shown) {
 // ============================================================== layout: pages of blocks
 const DEFAULT_PAGES = () => [
   { name: "Overview", blocks: [["kpis", 0, 0, 12, 3], ["football", 0, 3, 7, 6], ["assumptions", 7, 3, 5, 13], ["revenue", 0, 9, 7, 7], ["drivers", 0, 16, 12, 5], ["scenarios", 0, 21, 6, 7], ["checks", 6, 21, 6, 7]] },
-  { name: "Valuation", blocks: [["wacc", 0, 0, 4, 8], ["bridge", 4, 0, 8, 8], ["sens", 0, 8, 6, 6, { table: "dcf_gordon" }], ["sens", 6, 8, 6, 6, { table: "dcf_multiple" }], ["comps", 0, 14, 8, 7], ["comps_chart", 8, 14, 4, 7], ["precedents", 0, 21, 8, 6], ["fcf", 8, 21, 4, 6]] },
-  { name: "LBO", blocks: [["lbo", 0, 0, 4, 8], ["sources_uses", 4, 0, 4, 8], ["debt", 8, 0, 4, 8], ["sens", 0, 8, 6, 6, { table: "lbo_premium" }], ["sens", 6, 8, 6, 6, { table: "lbo_exit" }], ["schedule", 0, 14, 12, 7]] },
+  { name: "Valuation", blocks: [["wacc", 0, 0, 4, 8], ["bridge", 4, 0, 8, 8], ["sens", 0, 8, 6, 6, { table: "dcf_gordon" }], ["sens", 6, 8, 6, 6, { table: "dcf_multiple" }], ["comps", 0, 14, 8, 7], ["comps_chart", 8, 14, 4, 7], ["terminal", 0, 21, 6, 6], ["fcf", 6, 21, 6, 6], ["precedents", 0, 27, 12, 6]] },
+  { name: "LBO", blocks: [["lbo", 0, 0, 4, 9], ["sources_uses", 4, 0, 4, 9], ["debt", 8, 0, 4, 9], ["value_creation", 0, 9, 12, 6], ["sens", 0, 15, 6, 6, { table: "lbo_premium" }], ["sens", 6, 15, 6, 6, { table: "lbo_exit" }], ["schedule", 0, 21, 12, 9]] },
   { name: "Workbook", blocks: [["sheet", 0, 0, 9, 15, { sheet: "DCF" }], ["assumptions", 9, 0, 3, 15], ["metric", 0, 15, 3, 2, { metric: "dcf_gordon" }], ["metric", 3, 15, 3, 2, { metric: "wacc" }], ["metric", 6, 15, 3, 2, { metric: "irr" }], ["metric", 9, 15, 3, 2, { metric: "max_price" }]] },
   { name: "Analysis", blocks: [["montecarlo", 0, 0, 6, 8], ["merger", 6, 0, 6, 8], ["margins", 0, 8, 6, 6], ["chart", 6, 8, 6, 6], ["financials", 0, 14, 12, 9], ["projection", 0, 23, 12, 8], ["why", 0, 31, 6, 8], ["sources", 6, 31, 6, 8], ["notes", 0, 39, 6, 4]] },
 ].map((p, i) => ({ id: "p" + i, name: p.name, blocks: p.blocks.map((b, j) => ({ id: `b${i}_${j}`, type: b[0], x: b[1], y: b[2], w: b[3], h: b[4], opts: { ...(B[b[0]].options || {}), ...(b[5] || {}) } })) }));
 const LAYOUT_KEY = "talanton.layout.v2";
+const NEW_BLOCKS = { "0.5": [["Valuation", "terminal"], ["LBO", "value_creation"]] };
+function addNewBlocks(l) {          // a saved layout keeps its arrangement; new blocks go at the bottom of their page, once
+  l.seen = l.seen || [];
+  for (const [version, blocks] of Object.entries(NEW_BLOCKS)) {
+    if (l.seen.includes(version)) continue;
+    l.seen.push(version);
+    for (const [name, type] of blocks) {
+      const p = l.pages.find((x) => x.name === name);
+      if (!p || p.blocks.some((b) => b.type === type)) continue;
+      const y = Math.max(0, ...p.blocks.map((b) => (b.y || 0) + (b.h || 0)));
+      p.blocks.push({ id: `n${version}_${type}`.replace(".", ""), type, x: 0, y, w: 12, h: B[type].h, opts: {} });
+    }
+  }
+}
 function loadLayout() {
   const l = LS.get(LAYOUT_KEY, null);
-  if (l && Array.isArray(l.pages) && l.pages.length) { l.pages.forEach((p) => p.blocks = p.blocks.filter((b) => B[b.type])); return l; }
+  if (l && Array.isArray(l.pages) && l.pages.length) { addNewBlocks(l); l.pages.forEach((p) => p.blocks = p.blocks.filter((b) => B[b.type])); return l; }
   return { pages: DEFAULT_PAGES(), active: "p0" };
 }
 function saveLayout() { LS.set(LAYOUT_KEY, S.layout); }

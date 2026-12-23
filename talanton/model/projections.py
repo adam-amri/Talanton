@@ -35,6 +35,7 @@ class Projection:
     interest_income: list[float]
     pretax_income: list[float]
     income_tax: list[float]
+    tax_losses: list[float]          # losses carried forward at the end of the year
     net_income: list[float]
     capex: list[float]
     nwc: list[float]
@@ -54,6 +55,13 @@ class Projection:
     other_liabilities: float
 
 
+def income_tax(taxable: float, losses: float, a: Assumptions) -> tuple[float, float]:
+    """(tax of the year, losses carried forward). Past losses offset at most `nol_limit` of a year's profit."""
+    profit = max(0.0, taxable)
+    used = min(losses, a.nol_limit * profit)
+    return (profit - used) * a.tax_rate, losses - used + max(0.0, -taxable)
+
+
 def project(company: Company, a: Assumptions) -> Projection:
     last = company.last
     debt, goodwill = last["debt"], last["goodwill"]
@@ -62,7 +70,8 @@ def project(company: Company, a: Assumptions) -> Projection:
     fixed_cost_p = a.fixed_costs
     fixed_p, equity_p = last["net_fixed_assets"], last["equity"]
     end_p = company.fiscal_years[-1]
-    p = Projection(*[[] for _ in range(23)], debt=debt, goodwill=goodwill,
+    losses_p = 0.0
+    p = Projection(*[[] for _ in range(24)], debt=debt, goodwill=goodwill,
                    other_assets=other_assets, other_liabilities=other_liabilities)
     for t in range(a.n):
         revenue = revenue_p * (1 + a.volume_growth[t]) * (1 + a.price_growth[t])
@@ -74,7 +83,7 @@ def project(company: Company, a: Assumptions) -> Projection:
         interest_expense = debt * a.cost_of_debt
         interest_income = cash_p * a.cash_yield
         pretax = ebit - interest_expense + interest_income
-        tax = max(0.0, pretax) * a.tax_rate
+        tax, losses = income_tax(pretax, losses_p, a)
         net_income = pretax - tax
         capex = revenue * a.capex_pct[t]
         nwc = revenue * a.nwc_pct[t]
@@ -90,7 +99,7 @@ def project(company: Company, a: Assumptions) -> Projection:
             ("ends", end), ("revenue", revenue), ("variable_costs", variable_costs), ("fixed_costs", fixed_costs),
             ("ebitda", ebitda), ("da", da), ("ebit", ebit),
             ("interest_expense", interest_expense), ("interest_income", interest_income),
-            ("pretax_income", pretax), ("income_tax", tax), ("net_income", net_income), ("capex", capex),
+            ("pretax_income", pretax), ("income_tax", tax), ("tax_losses", losses), ("net_income", net_income), ("capex", capex),
             ("nwc", nwc), ("change_nwc", change_nwc), ("change_cash", change_cash), ("cash", cash),
             ("operating_current_assets", op_assets), ("net_fixed_assets", fixed),
             ("operating_current_liabilities", op_liabilities), ("equity", equity),
@@ -99,5 +108,5 @@ def project(company: Company, a: Assumptions) -> Projection:
         ):
             getattr(p, name).append(value)
         revenue_p, cash_p, nwc_p, fixed_p, equity_p, end_p = revenue, cash, nwc, fixed, equity, end
-        fixed_cost_p = fixed_costs
+        fixed_cost_p, losses_p = fixed_costs, losses
     return p

@@ -96,6 +96,8 @@ class Result:
             "market.diluted_shares": a.diluted_shares,
             "dcf.wacc": a.wacc,
             "dcf.fcf_end": d.fcf[-1],
+            "dcf.terminal_fcf": d.terminal_fcf,
+            "dcf.share_no_excess": d.share_no_excess,
             "dcf.ev_gordon": d.ev_gordon,
             "dcf.ev_multiple": d.ev_multiple,
             "dcf.share_gordon": d.share_gordon,
@@ -109,9 +111,14 @@ class Result:
             "lbo.irr": lbo.irr,
             "lbo.irr_gross": lbo.irr_gross,
             "lbo.mip": lbo.mip,
+            "lbo.irr_no_premium": lbo.irr_no_premium,
+            "lbo.gain_ebitda": lbo.gain_ebitda,
+            "lbo.gain_debt": lbo.gain_debt,
+            "lbo.tax_total": sum(lbo.tax),
             "lbo.max_price_target": lbo.max_price[a.target_irr],
             "lbo.max_price_high": lbo.max_price[a.target_irr_high],
         }
+        points = {k: v for k, v in points.items() if v is not None}
         median = self.comps.stats["ev_ebitda"]["median"]
         if median is not None:
             points["comps.median_ev_ebitda"] = median

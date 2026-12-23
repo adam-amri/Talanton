@@ -6,9 +6,11 @@ build-backend = "setuptools.build_meta"
 # The name "talanton" is already taken on PyPI by another project:
 # the package is distributed as "talanton-valo", the import stays `talanton`.
 name = "talanton-valo"
-version = "0.4.0"
+version = "0.5.0"
 description = "From a ticker to an M&A / LBO valuation model in Excel, with live formulas."
 readme = "README.md"
+authors = [{ name = "Adam Amri" }]
+license = { file = "LICENSE" }
 requires-python = ">=3.11"
 dependencies = ["openpyxl>=3.1", "requests>=2.31"]
 

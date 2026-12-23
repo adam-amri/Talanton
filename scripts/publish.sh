@@ -36,7 +36,7 @@ if [ "$STASHED" = 1 ]; then
   fi
 fi
 
-# 2. An update from Claude, if there is one: talanton-update*.zip in Downloads,
+# 2. An update archive, if there is one: talanton-update*.zip in Downloads,
 #    or the folder Safari makes when it unzips it by itself.
 UPDATE="$(ls -td "$HOME"/Downloads/talanton-update*.zip "$HOME"/Downloads/talanton-update* 2>/dev/null \
           | grep -v '\.applied' | head -n 1 || true)"

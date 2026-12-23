@@ -21,7 +21,7 @@ from ..model.assumptions import Assumptions
 from ..model.projections import project
 from ..restatement.statements import Company
 from .comps import quartile
-from .dcf import ev_gordon, free_cash_flows, timeline, value_per_share
+from .dcf import ev_gordon, free_cash_flows, last_nopat, timeline, value_per_share
 
 MIN_SPREAD = 0.005          # a draw where WACC - g falls below this is discarded
 FACTORS = ("revenue_growth", "ebitda_margin", "wacc", "terminal_growth")
@@ -92,13 +92,15 @@ def simulate(company: Company, a: Assumptions, draws: int = 2000, seed: int = 7,
                           variable_cost_pct=[v - dm for v in a.variable_cost_pct])
         proj = project(company, shocked)
         _, weights, times, _ = timeline(proj, shocked)
-        values.append(value_per_share(ev_gordon(free_cash_flows(proj, shocked), weights, times, wacc, g), a))
+        values.append(value_per_share(ev_gordon(free_cash_flows(proj, shocked), weights, times, wacc, g,
+                                                last_nopat(proj, shocked), a.ronic_spread), a))
     if not values:
         raise ValueError("Monte Carlo: every draw was discarded (WACC too close to the perpetual growth rate).")
     values.sort()
     base = project(company, a)
     _, weights, times, _ = timeline(base, a)
-    base_case = value_per_share(ev_gordon(free_cash_flows(base, a), weights, times, a.wacc, a.terminal_growth), a)
+    base_case = value_per_share(ev_gordon(free_cash_flows(base, a), weights, times, a.wacc, a.terminal_growth,
+                                          last_nopat(base, a), a.ronic_spread), a)
     return MonteCarlo(
         values=values, draws=draws, discarded=discarded, mean=sum(values) / len(values),
         p5=quartile(values, 0.05), p25=quartile(values, 0.25), median=quartile(values, 0.5),

@@ -5,8 +5,11 @@ from datetime import date
 
 import pytest
 
+from talanton.checks import verify
 from talanton.engine import compute, compute_scenarios
 from talanton.model import ModelConfig, Settings, apply_overrides, edate, load_config, project
+from talanton.model.assumptions import estimate_fixed_share
+from talanton.model.projections import income_tax
 from talanton.valuation import MergerTerms, compute_dcf, compute_lbo, compute_merger, irr_at, quartile, simulate
 from talanton.valuation.dcf import ev_gordon
 from talanton.valuation.lbo import equity_purchase_at, price_for_equity
@@ -77,10 +80,12 @@ def test_dcf_recomputed_by_hand(result):
     f, w, g = d.stub, a.wacc, a.terminal_growth
     value = fcf[0] * f / (1 + w) ** (f / 2)
     value += sum(fcf[k] / (1 + w) ** (f + k - 0.5) for k in range(1, a.n))
-    value += fcf[-1] * (1 + g) / (w - g) / (1 + w) ** (f + a.n - 1.5)
+    nopat = p.ebit[-1] * (1 - a.tax_rate)
+    terminal = nopat * (1 + g) * (1 - g / (w + a.ronic_spread))                          # reinvestment = g / RONIC
+    value += terminal / (w - g) / (1 + w) ** (f + a.n - 1.5)
     assert d.ev_gordon == pytest.approx(value)
     assert d.share_gordon == pytest.approx((value - a.debt + a.cash) / a.diluted_shares)
-    assert ev_gordon(d.fcf, d.weights, d.times, w, g) == pytest.approx(d.ev_gordon)
+    assert ev_gordon(d.fcf, d.weights, d.times, w, g, nopat, a.ronic_spread) == pytest.approx(d.ev_gordon)
 
 
 def test_dcf_without_stub_or_mid_year(result):
@@ -123,7 +128,10 @@ def test_lbo_two_tranches_with_pik(result):
     assert lbo.rcf_interest[0] == pytest.approx(lbo.rcf_limit * a.rcf_fee)              # undrawn: commitment fee only
     pretax = (result.proj.ebit[1] - lbo.senior_interest[0] - lbo.sub_interest[0] - lbo.sub_pik[0]
               - lbo.rcf_interest[0] - lbo.fee_amortization[0])
-    assert lbo.net_income[0] == pytest.approx(pretax * (1 - a.tax_rate))
+    charge = result.proj.ebit[1] - pretax
+    deducted = min(charge, 0.30 * result.proj.ebitda[1])                               # deductible up to 30% of EBITDA
+    assert deducted < charge and lbo.interest_carry[0] == pytest.approx(charge - deducted)
+    assert lbo.net_income[0] == pytest.approx(pretax - (result.proj.ebit[1] - deducted) * a.tax_rate)
     assert lbo.fcf[0] == pytest.approx(lbo.net_income[0] + lbo.sub_pik[0] + lbo.fee_amortization[0] + result.proj.da[1]
                                        - result.proj.capex[1] - result.proj.change_nwc[1])
     assert lbo.cash_end[-1] > a.min_cash                                               # half the excess cash is kept
@@ -326,3 +334,73 @@ def test_correlated_monte_carlo():
     with pytest.raises(ValueError):
         cholesky(correlation_matrix({("revenue_growth", "ebitda_margin"): 0.99, ("revenue_growth", "wacc"): 0.99,
                                      ("ebitda_margin", "wacc"): -0.99}))
+
+
+def test_growth_after_the_plan_creates_no_value_at_the_cost_of_capital(result):
+    """With RONIC = WACC, the terminal value no longer depends on reinvested growth: TV = NOPAT x (1 + g) / WACC."""
+    a = copy.deepcopy(result.a)
+    a.ronic_spread = 0.0
+    d = compute_dcf(result.proj, a)
+    assert d.tv_gordon == pytest.approx(d.nopat * (1 + a.terminal_growth) / a.wacc)
+    assert d.share_gordon == pytest.approx(d.share_no_excess)
+    assert result.dcf.share_no_excess < result.dcf.share_gordon < result.dcf.share_last_year
+
+
+def test_tax_losses_are_carried_forward(result):
+    a = copy.deepcopy(result.a)
+    a.nol_limit = 0.8
+    tax, losses = income_tax(-100.0, 0.0, a)
+    assert (tax, losses) == (0.0, 100.0)
+    tax, losses = income_tax(50.0, losses, a)                       # at most 80% of the profit is offset
+    assert tax == pytest.approx(10.0 * a.tax_rate) and losses == pytest.approx(60.0)
+    tax, losses = income_tax(200.0, losses, a)
+    assert tax == pytest.approx(140.0 * a.tax_rate) and losses == 0.0
+
+
+def test_interest_cap_only_moves_tax_in_time(result):
+    a = copy.deepcopy(result.a)
+    capped = compute_lbo(result.target, result.proj, a)
+    a.interest_cap = 0.0
+    free = compute_lbo(result.target, result.proj, a)
+    assert capped.interest_carry[0] > 0 and max(free.interest_carry) == 0.0
+    assert capped.tax[0] > free.tax[0]
+    assert capped.interest_carry[-1] < max(capped.interest_carry) / 5  # the excess of the first years is deducted later
+
+
+def test_value_creation_adds_up(result):
+    a = copy.deepcopy(result.a)
+    a.exit_multiple_delta, a.sub_leverage = -0.7, 1.0
+    for lbo in (result.lbo, compute_lbo(result.target, result.proj, a)):
+        parts = lbo.gain_ebitda + lbo.gain_multiple + lbo.gain_debt + lbo.gain_fees + lbo.gain_mip
+        assert parts == pytest.approx(lbo.sponsor_proceeds - lbo.sponsor_equity)
+
+
+def test_irr_without_premium_at_exit(result):
+    lbo, a = result.lbo, result.a
+    assert lbo.undisturbed_multiple < lbo.entry_multiple and lbo.irr_no_premium < lbo.irr
+    assert irr_at(result.target, result.proj, a, lbo, exit_multiple=lbo.undisturbed_multiple) == pytest.approx(
+        lbo.irr_no_premium)
+
+
+def test_fixed_cost_share_is_measured_only_when_the_history_allows():
+    revenue = [1000.0, 1100.0, 1250.0, 1400.0, 1500.0]
+    share, how = estimate_fixed_share(revenue, [250 + 0.6 * r for r in revenue])
+    assert share == pytest.approx(1 - 0.6 * 1250 / 1000) and "R² 1.00" in how
+    assert estimate_fixed_share([1000.0, 1010.0, 990.0, 1005.0], [800.0, 850.0, 790.0, 820.0])[0] is None    # flat revenue
+    assert estimate_fixed_share(revenue[:3], revenue[:3])[0] is None                                          # too short
+
+
+def test_peers_are_diluted_like_the_target(inputs):
+    peer = copy.deepcopy(inputs.peers[0])
+    basic, price = peer.company.shares, peer.quote.price
+    peer.company.options, peer.company.option_strike, peer.company.rsus = 10.0, price / 2, 1.0
+    assert peer.diluted_shares == pytest.approx(basic + 1.0 + 5.0)
+    peer.company.option_strike = price * 2                          # out of the money
+    assert peer.diluted_shares == pytest.approx(basic + 1.0)
+
+
+def test_merger_flags_an_acquirer_that_is_too_small(inputs):
+    small = min(inputs.peers, key=lambda q: q.market_cap if (q.company.ltm["net_income_adjusted"] or 0) > 0 else 1e12)
+    res = compute(inputs, merger=(small.company.ticker, None))
+    assert res.merger.result.relative_size > 0.5
+    assert any("Pick a larger acquirer" in m for _, m in verify(res))

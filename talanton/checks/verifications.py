@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..engine import Result
+from ..valuation.merger import MAX_RELATIVE_SIZE
 
 TOLERANCE = 1e-6
 ERROR, WARNING = "ERROR", "WARNING"
@@ -38,6 +39,12 @@ def verify(res: Result) -> list[tuple[str, str]]:
         issues.append((WARNING, "Projected cash turns negative."))
     if min(lbo.cash_end) < 0:
         issues.append((WARNING, "LBO: cash turns negative, the debt is not sustainable."))
+    if res.merger is not None and res.merger.result.relative_size > MAX_RELATIVE_SIZE:
+        issues.append((WARNING, f"Merger: the price paid is {res.merger.result.relative_size:.0%} of the acquirer's "
+                                "market capitalisation. Pick a larger acquirer, or read it as a merger of equals."))
+    if d.reinvestment > 1:
+        issues.append((WARNING, "DCF: perpetual growth is above the return on new investment, the terminal cash flow "
+                                "is negative."))
     for w in company.warnings:
         issues.append((WARNING, w))
     for peer in res.comps.peers:

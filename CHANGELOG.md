@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0 (December 2026)
+
+- DCF: the terminal value now pays for its growth. Cash flow after the plan = NOPAT x (1 + g) x (1 - g / RONIC), with
+  RONIC = WACC + a spread you choose. The previous version extended the last year's low reinvestment for ever, which
+  implied returns of 34% to 40% on new investment. Mattel goes from $17.56 to $14.61 per share, the example company
+  from EUR 50.76 to EUR 43.06. The DCF sheet shows the prudent and the flattering cases side by side.
+- LBO: IRR without control premium at exit (Mattel: 3.5% against 9.5%); the fund's gain split between EBITDA growth,
+  multiple, debt repaid, fees and management plan; interest deductible up to 30% of EBITDA, excess carried forward.
+- Taxes: losses carried forward, in the standalone projections and in the LBO.
+- Fixed costs: their share is measured on the published years when the data allow it, with the reason when they do not.
+- Comparables and acquirers are diluted like the target (options by the treasury stock method, RSUs).
+- Merger: warning when the price paid exceeds half of the acquirer's market value; the example now has a credible
+  acquirer (18% dilution of reported EPS, instead of a meaningless 50%).
+- Interface: blocks "What the terminal value assumes" and "Where the fund's gain comes from"; a saved layout is kept
+  and receives the new blocks.
+- MIT licence and author information.
+- 139 tests; Excel = Python on 36 (Mattel) and 38 (example) key figures, over 1,120 and 1,162 formulas.
+
 ## 0.4.0 (December 2026)
 
 - Driver-based projections: revenue = volume x price; costs split into variable and fixed, so the margin follows

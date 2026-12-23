@@ -15,6 +15,9 @@ Structure:
     and amortised over the tenor of the debt (non-cash, tax-deductible);
   - a management incentive plan: managers receive a share of the equity gain
     above a hurdle return; the fund's MOIC and IRR are net of it;
+  - tax: interest is deductible up to a share of EBITDA (30% in the EU and the
+    US), the excess and any tax loss are carried forward;
+  - a second IRR assumes the exit multiple carries no control premium;
   - the equity is bought at the offer price: options are counted with the
     treasury stock method at that price.
 """
@@ -24,7 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..model.assumptions import Assumptions
-from ..model.projections import Projection
+from ..model.projections import Projection, income_tax
 from ..restatement.statements import Company
 
 MIN_YEARS = 6
@@ -54,6 +57,10 @@ class Lbo:
     sub_pik: list[float]             # capitalised interest
     rcf_interest: list[float]        # interest on drawn amounts + commitment fee on the undrawn part
     fee_amortization: list[float]    # financing fees amortised (non-cash)
+    tax_interest: list[float]        # interest deducted for tax, after the cap
+    interest_carry: list[float]      # interest above the cap, carried forward
+    tax: list[float]
+    tax_losses: list[float]          # tax losses carried forward
     net_income: list[float]
     fcf: list[float]                 # cash available to repay debt
     amortization: list[float]
@@ -76,6 +83,15 @@ class Lbo:
     irr_gross: float
     moic: float                      # the fund's, net of the management incentive plan
     irr: float
+    # the same exit without the control premium paid at entry
+    undisturbed_multiple: float
+    irr_no_premium: float | None
+    # where the fund's gain comes from; the five items add up to sponsor_proceeds - sponsor_equity
+    gain_ebitda: float               # EBITDA growth, at the entry multiple
+    gain_multiple: float             # change in the multiple, on the exit EBITDA
+    gain_debt: float                 # net debt repaid
+    gain_fees: float                 # fees paid at closing (negative)
+    gain_mip: float                  # management incentive plan (negative)
     # maximum price per share for a target IRR
     max_price: dict[float, float]
 
@@ -126,11 +142,13 @@ def price_for_equity(equity_purchase: float, a: Assumptions) -> float:
 
 def _debt_schedule(proj: Projection, a: Assumptions, senior0: float, sub0: float, rcf_limit: float,
                    financing_fees: float):
-    keys = ("senior_interest", "sub_interest", "sub_pik", "rcf_interest", "fee_amortization", "net_income", "fcf",
+    keys = ("senior_interest", "sub_interest", "sub_pik", "rcf_interest", "fee_amortization", "tax_interest",
+            "interest_carry", "tax", "tax_losses", "net_income", "fcf",
             "amortization", "available", "rcf_draw", "rcf_repay", "sweep", "senior_end", "sub_end", "rcf_end",
             "cash_end")
     cols: dict[str, list[float]] = {k: [] for k in keys}
     senior, sub, rcf, cash = senior0, sub0, 0.0, a.min_cash
+    carry = losses = 0.0
     years = max(1, a.fee_amortization_years)
     for i in range(1, a.holding_period + 1):       # index in the projection (0 = closing year)
         senior_interest = senior * a.senior_rate
@@ -138,8 +156,12 @@ def _debt_schedule(proj: Projection, a: Assumptions, senior0: float, sub0: float
         pik = sub * a.sub_pik_rate
         rcf_interest = rcf * rcf_rate(a) + (rcf_limit - rcf) * a.rcf_fee
         fee_amortization = financing_fees / years if i <= years else 0.0
-        pretax = proj.ebit[i] - senior_interest - sub_interest - pik - rcf_interest - fee_amortization
-        net_income = pretax - max(0.0, pretax) * a.tax_rate
+        charge = senior_interest + sub_interest + pik + rcf_interest + fee_amortization
+        pool = charge + carry                                  # this year's interest plus what was not deducted before
+        deducted = min(pool, a.interest_cap * max(0.0, proj.ebitda[i])) if a.interest_cap > 0 else pool
+        carry = pool - deducted
+        tax, losses = income_tax(proj.ebit[i] - deducted, losses, a)
+        net_income = proj.ebit[i] - charge - tax
         fcf = net_income + pik + fee_amortization + proj.da[i] - proj.capex[i] - proj.change_nwc[i]
         amortization = min(senior, senior0 * a.senior_amortization)
         available = cash - a.min_cash + fcf - amortization
@@ -150,7 +172,8 @@ def _debt_schedule(proj: Projection, a: Assumptions, senior0: float, sub0: float
         senior = senior - amortization - sweep
         sub = sub + pik
         rcf = rcf + draw - repay
-        for key, v in zip(keys, (senior_interest, sub_interest, pik, rcf_interest, fee_amortization, net_income, fcf,
+        for key, v in zip(keys, (senior_interest, sub_interest, pik, rcf_interest, fee_amortization, deducted, carry,
+                                 tax, losses, net_income, fcf,
                                  amortization, available, draw, repay, sweep, senior, sub, rcf, cash)):
             cols[key].append(v)
     return cols
@@ -203,6 +226,11 @@ def compute_lbo(company: Company, proj: Projection, a: Assumptions) -> Lbo:
         max_equity = (r * c0 - ratio * net_debt - k) / (ratio - r * (1 + a.transaction_fees))
         max_price[target] = price_for_equity(max_equity, a)
 
+    undisturbed = (a.price * a.diluted_shares + net_debt) / ltm_ebitda + a.exit_multiple_delta
+    flat_equity = exit_ebitda * undisturbed - exit_liabilities
+    flat = (flat_equity - mip_payout(flat_equity, sponsor, hold, a)) / sponsor
+    net_debt_out = exit_liabilities - other
+
     return Lbo(
         offer_price=offer, diluted_shares=diluted, equity_purchase=equity_purchase,
         refinanced_debt=refinanced, closing_cash=closing_cash, entry_net_debt=net_debt, entry_ev=ev,
@@ -210,6 +238,10 @@ def compute_lbo(company: Company, proj: Projection, a: Assumptions) -> Lbo:
         transaction_fees=tx_fees, financing_fees=fin_fees, total_uses=uses, sponsor_equity=sponsor,
         exit_multiple=exit_multiple, exit_ev=exit_ev, exit_equity=exit_equity, mip_threshold=threshold, mip=mip,
         sponsor_proceeds=proceeds, moic_gross=moic_gross, irr_gross=irr_gross, moic=moic, irr=irr,
+        undisturbed_multiple=undisturbed, irr_no_premium=flat ** (1 / hold) - 1 if flat > 0 else None,
+        gain_ebitda=(exit_ebitda - ltm_ebitda) * entry_multiple,
+        gain_multiple=(exit_multiple - entry_multiple) * exit_ebitda,
+        gain_debt=senior0 + sub0 - a.min_cash - net_debt_out, gain_fees=-(tx_fees + fin_fees), gain_mip=-mip,
         max_price=max_price, rcf_limit=rcf_limit, **s,
     )
 

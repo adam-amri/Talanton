@@ -135,7 +135,7 @@ PRECEDENT_COLUMNS = (
 # Drivers first: a revenue growth or a margin given further down is translated into drivers.
 ANNUAL_KEYS = ("volume_growth", "price_growth", "variable_cost_pct", "fixed_cost_growth", "revenue_growth",
                "ebitda_margin", "da_pct", "capex_pct", "nwc_pct", "distributions")
-SCALAR_KEYS = ("fixed_costs", "terminal_growth", "exit_multiple", "specific_premium", "cost_of_debt",
+SCALAR_KEYS = ("fixed_costs", "terminal_growth", "ronic_spread", "interest_cap", "nol_limit", "exit_multiple", "specific_premium", "cost_of_debt",
                "acquisition_premium", "senior_leverage", "senior_rate", "cash_sweep", "sub_leverage", "sub_rate",
                "sub_pik_rate", "rcf_size", "rcf_fee", "transaction_fees", "financing_fees", "fee_amortization_years",
                "exit_multiple_delta", "target_irr", "mip_share", "mip_hurdle", "min_cash")
@@ -146,7 +146,7 @@ ASSUMPTION_HELP = {
     "fixed_cost_growth": "Growth of fixed costs, per year",
     "revenue_growth": "OR total revenue growth (guidance): the volume absorbs it",
     "ebitda_margin": "OR EBITDA margin (guidance): the variable costs absorb it",
-    "fixed_costs": "Fixed costs of the base year, in millions (blank: 30% of LTM costs)",
+    "fixed_costs": "Fixed costs of the base year, in millions (blank: measured on the published years, or 30% of LTM costs)",
     "rcf_size": "LBO: revolving credit facility, x LTM EBITDA",
     "rcf_fee": "LBO: commitment fee on the undrawn revolver",
     "fee_amortization_years": "LBO: financing fees amortised over (years)",
@@ -157,6 +157,9 @@ ASSUMPTION_HELP = {
     "nwc_pct": "Net working capital in % of revenue",
     "distributions": "Dividends and buybacks, in millions",
     "terminal_growth": "Perpetual growth of the DCF",
+    "ronic_spread": "Return on investment after the plan, above the WACC (0: growth creates no value)",
+    "interest_cap": "LBO: tax-deductible interest, % of EBITDA (0: no cap)",
+    "nol_limit": "Share of a year's profit that past tax losses can offset",
     "exit_multiple": "Exit multiple EV/EBITDA of the DCF",
     "specific_premium": "Company-specific risk premium (small size, illiquidity...)",
     "cost_of_debt": "Pre-tax cost of debt",

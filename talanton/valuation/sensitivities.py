@@ -44,7 +44,7 @@ def compute_sensitivities(company: Company, proj: Projection, a: Assumptions, dc
     m_lbo = [lbo.exit_multiple + k * a.multiple_step for k in STEPS]
     premiums = [a.acquisition_premium + k * a.premium_step for k in STEPS]
     years = exit_years(a)
-    t1 = [[value_per_share(ev_gordon(dcf.fcf, dcf.weights, dcf.times, w, g), a) for g in growth] for w in wacc]
+    t1 = [[value_per_share(ev_gordon(dcf.fcf, dcf.weights, dcf.times, w, g, dcf.nopat, a.ronic_spread), a) for g in growth] for w in wacc]
     t2 = [[value_per_share(ev_multiple(dcf.fcf, dcf.weights, dcf.times, dcf.end_time,
                                        proj.ebitda[-1], w, m), a) for m in m_dcf] for w in wacc]
     t3 = [[irr_at(company, proj, a, lbo, exit_multiple=m, year=y) for y in years] for m in m_lbo]

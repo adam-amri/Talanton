@@ -94,6 +94,29 @@ def test_excel_equals_python_after_changing_the_assumptions(inputs, tmp_path):
 
 
 @needs_libreoffice
+@pytest.mark.parametrize("growth", [0.02, -0.01])
+def test_excel_equals_python_with_tax_losses(inputs, tmp_path, growth):
+    """A plan that starts with losses: tax losses, interest cap and revolver all bind, in Excel as in Python."""
+    res = compute(inputs, overrides={"ebitda_margin": [0.02, 0.03, 0.06, 0.09, 0.12, 0.13], "interest_cap": 0.2,
+                                     "nol_limit": 0.5, "ronic_spread": 0.0, "terminal_growth": growth})
+    assert max(res.proj.tax_losses) > 0 and max(res.lbo.tax_losses) > 0 and max(res.lbo.interest_carry) > 0
+    _check(res, tmp_path)
+
+
+@needs_libreoffice
+def test_implied_growth_gives_back_the_exit_multiple_value(result, tmp_path):
+    """The perpetual growth implied by the exit multiple, put into the value-driver formula, returns that value."""
+    from talanton.valuation.dcf import terminal_flow
+
+    file, _ = _write(result, tmp_path)
+    recalculate(file)
+    ws = load_workbook(file, data_only=True)["DCF"]
+    row = next(r for r in range(1, 70) if ws.cell(row=r, column=1).value == "Implied perpetual growth")
+    x, a, d = ws.cell(row=row, column=4).value, result.a, result.dcf
+    assert terminal_flow(d.nopat, a.wacc, x, a.ronic_spread) / (a.wacc - x) == pytest.approx(d.tv_multiple)
+
+
+@needs_libreoffice
 def test_excel_equals_python_with_eight_projected_years(inputs, tmp_path):
     res = compute(inputs, ModelConfig(settings=Settings(years=8)), overrides={"sub_leverage": 1.0})
     file, _ = _check(res, tmp_path)

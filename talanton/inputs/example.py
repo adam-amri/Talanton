@@ -94,8 +94,8 @@ def _build() -> dict:
     charge(2, "impairments", 14.0)                     # a store closure in 2023, added back
     charge(-1, "ebitda_adj", 9.0)                      # one-off ERP migration costs in the LTM period
     peers = {
-        "BOR": (_company(2100, [0, 0.07, 0.08, 0.075, 0.08], 0.07, [0.155, 0.16, 0.162, 0.165, 0.168], 0.17,
-                         [1300, 1250, 1200, 1150, 1100], 260, 700, 210.0, years=2), 10.5),
+        "BOR": (_company(8400, [0, 0.07, 0.08, 0.075, 0.08], 0.07, [0.155, 0.16, 0.162, 0.165, 0.168], 0.17,
+                         [5200, 5000, 4800, 4600, 4400], 1040, 2800, 840.0, years=2), 10.5),
         "CED": (_company(640, [0, 0.12, 0.14, 0.15, 0.16], 0.15, [0.19, 0.2, 0.21, 0.215, 0.22], 0.225,
                          [210, 200, 190, 180, 170], 95, 80, 46.0, years=2), 13.0),
         "DUN": (_company(980, [0, 0.05, 0.06, 0.055, 0.06], 0.05, [0.14, 0.142, 0.145, 0.146, 0.148], 0.15,
@@ -107,7 +107,7 @@ def _build() -> dict:
              "DUN": "Dune Sports plc", "EST": "Estran Outdoor SAS"}
     remarks = {"AUR": "Fictional target, invented figures. Pure play in technical outdoor apparel. Beta: illustrative, "
                       "close to the average of European consumer-discretionary peers.",
-               "BOR": "Fictional peer: larger, slower, more indebted.",
+               "BOR": "Fictional peer: the large, slower consolidator of the sector, and the natural acquirer of the target.",
                "CED": "Fictional peer: small, fast-growing, premium brand.",
                "DUN": "Fictional UK peer, reports in pounds: mass-market, low margin.",
                "EST": "Fictional peer: closest to the target."}
@@ -120,15 +120,17 @@ def _build() -> dict:
     flows = {"revenue", "gross_profit", "ebit", "da", "impairments", "ebitda_adj", "interest_expense",
              "interest_income", "pretax_income", "income_tax", "net_income", "net_income_adj", "sbc", "cfo", "capex",
              "buybacks", "dividends"}
+    dilution = {"BOR": {"options": 18.0, "option_strike": 17.0, "rsus": 5.0},
+                "EST": {"options": 2.4, "option_strike": 36.0, "rsus": 0.8}}
     for pid, (st, multiple) in peers.items():
-        shares = {"BOR": 210.0, "CED": 46.0, "DUN": 88.0, "EST": 102.0}[pid]
+        shares = {"BOR": 840.0, "CED": 46.0, "DUN": 88.0, "EST": 102.0}[pid]
         price, currency, tax = _price(st, multiple, shares), "EUR", TAX
         if pid == "DUN":                                  # typed in pounds, as in its own annual report
             st = {k: [x / (GBP_AVERAGE if k in flows else GBP_CLOSING) for x in v] for k, v in st.items()}
             price, currency, tax = round(price / GBP_CLOSING, 2), "GBP", 0.25
         companies.append({
             "id": pid, "name": names[pid], "role": "Peer", "currency": currency, "accounting": "IFRS", "price": price,
-            "price_date": LTM_END, "shares": shares, "tax_rate": tax, "source": remarks[pid]})
+            "price_date": LTM_END, "shares": shares, **dilution.get(pid, {}), "tax_rate": tax, "source": remarks[pid]})
         statements[pid] = {"periods": [(f"FY{d.year}", d) for d in FY_ENDS[-2:]] + [("LTM", LTM_END)], "values": st}
     precedents = [
         {"date": date(2022, 3, 14), "target": "Glacier Gear (fictional)", "acquirer": "Mont Blanc Capital (fictional)",

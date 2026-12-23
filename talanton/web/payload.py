@@ -11,6 +11,7 @@ from ..excel.workbook import currency_symbol
 from ..model.assumptions import Assumptions
 from ..valuation import MergerTerms, compute_merger, simulate
 from ..valuation.comps import LABELS, MULTIPLES
+from ..valuation.merger import MAX_RELATIVE_SIZE
 
 # The assumptions offered in the controls block: (key, label, group, kind, low, high, step)
 CONTROLS = (
@@ -25,6 +26,7 @@ CONTROLS = (
     ("raw_beta", "Raw beta", "Cost of capital", "num", 0.2, 2.5, 0.01),
     ("specific_premium", "Company-specific premium", "Cost of capital", "pct", 0.0, 5.0, 0.25),
     ("terminal_growth", "Perpetual growth", "Cost of capital", "pct", 0.0, 4.0, 0.25),
+    ("ronic_spread", "Return on new investment, above WACC", "Cost of capital", "pct", 0.0, 15.0, 0.5),
     ("exit_multiple", "Exit multiple (DCF)", "Cost of capital", "x", 3.0, 25.0, 0.1),
     ("acquisition_premium", "Acquisition premium", "LBO", "pct", 0.0, 80.0, 1.0),
     ("senior_leverage", "Senior debt, x EBITDA", "LBO", "x", 0.0, 8.0, 0.25),
@@ -35,6 +37,7 @@ CONTROLS = (
     ("sub_pik_rate", "Subordinated PIK rate", "LBO", "pct", 0.0, 10.0, 0.25),
     ("rcf_size", "Revolving credit facility, x EBITDA", "LBO", "x", 0.0, 3.0, 0.25),
     ("exit_multiple_delta", "Exit minus entry multiple", "LBO", "x", -3.0, 3.0, 0.25),
+    ("interest_cap", "Deductible interest cap, % EBITDA", "LBO", "pct", 0.0, 100.0, 5.0),
     ("target_irr", "Target IRR", "LBO", "pct", 10.0, 30.0, 0.5),
     ("mip_share", "Management plan, share of the gain", "LBO", "pct", 0.0, 25.0, 1.0),
 )
@@ -156,6 +159,7 @@ def build_payload(inputs: Inputs, res: Result, scenarios: dict[str, Result], bas
                       "new_debt": m.new_debt, "acquirer_eps": m.acquirer_eps, "pro_forma_eps": m.pro_forma_eps,
                       "accretion": m.accretion, "cash_eps": m.cash_eps, "cash_accretion": m.cash_accretion,
                       "breakeven": m.breakeven_synergies, "leverage": m.pro_forma_leverage,
+                      "relative_size": m.relative_size, "too_small": m.relative_size > MAX_RELATIVE_SIZE,
                       "goodwill": m.goodwill, "step_up": m.intangibles_step_up, "deferred_tax": m.deferred_tax,
                       "amortization": m.amortization, "excess": m.excess_price, "book_equity": m.target_book_equity,
                       "curve": [[x / 10, compute_merger(acquirer, c, a, mk(x / 10)).accretion] for x in range(11)]}
@@ -217,6 +221,9 @@ def build_payload(inputs: Inputs, res: Result, scenarios: dict[str, Result], bas
                 "share_gordon": d.share_gordon, "share_multiple": d.share_multiple,
                 "tv_share_gordon": d.pv_tv_gordon / d.ev_gordon if d.ev_gordon else None,
                 "tv_share_multiple": d.pv_tv_multiple / d.ev_multiple if d.ev_multiple else None,
+                "ronic": a.terminal_ronic, "reinvestment": d.reinvestment, "terminal_fcf": d.terminal_fcf, "nopat": d.nopat,
+                "reinvestment_last": 1 - d.fcf[-1] / d.nopat if d.nopat > 0 else None,
+                "share_no_excess": d.share_no_excess, "share_last_year": d.share_last_year,
                 "stub": d.stub},
         "wacc": {"risk_free": a.risk_free_rate, "erp": a.equity_risk_premium, "raw_beta": a.raw_beta,
                  "blume": a.blume_weight, "beta": a.beta, "specific": a.specific_premium, "cost_of_equity": a.cost_of_equity,
@@ -243,6 +250,10 @@ def build_payload(inputs: Inputs, res: Result, scenarios: dict[str, Result], bas
                 "rcf_end": lbo.rcf_end, "rcf_draw": lbo.rcf_draw, "rcf_limit": lbo.rcf_limit,
                 "rcf_interest": lbo.rcf_interest, "fee_amortization": lbo.fee_amortization,
                 "exit_multiple": lbo.exit_multiple, "exit_ev": lbo.exit_ev, "exit_equity": lbo.exit_equity,
+                "tax": lbo.tax, "tax_interest": lbo.tax_interest, "interest_carry": lbo.interest_carry,
+                "undisturbed_multiple": lbo.undisturbed_multiple, "irr_no_premium": lbo.irr_no_premium,
+                "gain": {"ebitda": lbo.gain_ebitda, "multiple": lbo.gain_multiple, "debt": lbo.gain_debt,
+                         "fees": lbo.gain_fees, "mip": lbo.gain_mip, "total": lbo.sponsor_proceeds - lbo.sponsor_equity},
                 "mip": lbo.mip, "sponsor_proceeds": lbo.sponsor_proceeds, "irr_gross": lbo.irr_gross,
                 "moic_gross": lbo.moic_gross, "irr": lbo.irr, "moic": lbo.moic, "max_price": {f"{k:.4f}": v for k, v in lbo.max_price.items()}},
         "scenarios": [{"name": name, "dcf_gordon": r.dcf.share_gordon, "dcf_multiple": r.dcf.share_multiple,

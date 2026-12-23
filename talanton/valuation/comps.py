@@ -23,8 +23,15 @@ class Comparable:
     quote: Quote
 
     @property
+    def diluted_shares(self) -> float:
+        """Diluted like the target: restricted stock in full, options by the treasury stock method."""
+        c, price = self.company, self.quote.price
+        options = max(0.0, c.options * (1 - c.option_strike / price)) if price > 0 else 0.0
+        return c.shares + c.rsus + options
+
+    @property
     def market_cap(self) -> float:
-        return self.quote.price * self.company.shares
+        return self.quote.price * self.diluted_shares
 
     @property
     def debt(self) -> float:

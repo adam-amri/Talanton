@@ -1,7 +1,10 @@
 """DCF: discounting free cash flows.
 
-Two terminal values are computed side by side: perpetual growth (Gordon-Shapiro)
-and exit multiple. The first year is prorated: only the part of the fiscal year
+Two terminal values are computed side by side: perpetual growth and exit multiple.
+Perpetual growth uses the value-driver formula: growing at g for ever takes a
+reinvestment of g / RONIC of the operating profit, where RONIC is the return on
+new invested capital (WACC + a spread). The last year of the plan rarely shows
+that reinvestment (capex close to D&A), so extending it as it is overstates value. The first year is prorated: only the part of the fiscal year
 after the valuation date counts.
 """
 
@@ -32,6 +35,11 @@ class Dcf:
     equity_multiple: float
     share_gordon: float
     share_multiple: float
+    nopat: float                     # operating profit after tax of the last year
+    terminal_fcf: float              # normalised cash flow of the first year after the plan
+    reinvestment: float              # share of NOPAT reinvested after the plan
+    share_no_excess: float           # value per share if growth after the plan creates no value (RONIC = WACC)
+    share_last_year: float           # value per share if the last year's reinvestment is extended for ever
 
     @property
     def tv_share_gordon(self) -> float:
@@ -61,10 +69,23 @@ def value_per_share(ev: float, a: Assumptions) -> float:
     return (ev - a.bridge) / a.diluted_shares
 
 
-def ev_gordon(fcf, weights, times, wacc: float, g: float) -> float:
+def reinvestment_rate(wacc: float, g: float, spread: float) -> float:
+    """Share of operating profit to reinvest to grow at g: g / RONIC."""
+    return max(0.0, g) / (wacc + spread)
+
+
+def terminal_flow(nopat: float, wacc: float, g: float, spread: float) -> float:
+    return nopat * (1 + g) * (1 - reinvestment_rate(wacc, g, spread))
+
+
+def last_nopat(proj: Projection, a: Assumptions) -> float:
+    return proj.ebit[-1] * (1 - a.tax_rate)
+
+
+def ev_gordon(fcf, weights, times, wacc: float, g: float, nopat: float, spread: float) -> float:
     """Enterprise value, perpetual growth method (also used by the sensitivities)."""
     pv = sum(x * w / (1 + wacc) ** t for x, w, t in zip(fcf, weights, times))
-    return pv + fcf[-1] * (1 + g) / (wacc - g) / (1 + wacc) ** times[-1]
+    return pv + terminal_flow(nopat, wacc, g, spread) / (wacc - g) / (1 + wacc) ** times[-1]
 
 
 def ev_multiple(fcf, weights, times, end_time: float, final_ebitda: float, wacc: float, multiple: float) -> float:
@@ -79,7 +100,9 @@ def compute_dcf(proj: Projection, a: Assumptions) -> Dcf:
     w, g = a.wacc, a.terminal_growth
     factors = [(1 + w) ** -t for t in times]
     pv = sum(x * p * f for x, p, f in zip(fcf, weights, factors))
-    tv_g = fcf[-1] * (1 + g) / (w - g)
+    nopat = last_nopat(proj, a)
+    flow = terminal_flow(nopat, w, g, a.ronic_spread)
+    tv_g = flow / (w - g)
     pv_tv_g = tv_g * factors[-1]
     tv_m = proj.ebitda[-1] * a.exit_multiple
     pv_tv_m = tv_m / (1 + w) ** end_time
@@ -90,4 +113,7 @@ def compute_dcf(proj: Projection, a: Assumptions) -> Dcf:
         tv_multiple=tv_m, pv_tv_multiple=pv_tv_m, ev_multiple=ev_m,
         equity_gordon=ev_g - a.bridge, equity_multiple=ev_m - a.bridge,
         share_gordon=value_per_share(ev_g, a), share_multiple=value_per_share(ev_m, a),
+        nopat=nopat, terminal_fcf=flow, reinvestment=reinvestment_rate(w, g, a.ronic_spread),
+        share_no_excess=value_per_share(pv + terminal_flow(nopat, w, g, 0.0) / (w - g) * factors[-1], a),
+        share_last_year=value_per_share(pv + fcf[-1] * (1 + g) / (w - g) * factors[-1], a),
     )

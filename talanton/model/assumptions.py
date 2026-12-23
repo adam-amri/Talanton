@@ -22,7 +22,10 @@ EQUITY_RISK_PREMIUM_SOURCE = ("Implied equity risk premium of the S&P 500 publis
                               "(NYU Stern), 1 November 2026: 4.41%")
 TERMINAL_GROWTH = 0.02
 DEFAULT_INFLATION = 0.02         # price growth when no market-implied inflation is available
-FIXED_COST_SHARE = 0.30          # share of operating costs that does not move with volume
+FIXED_COST_SHARE = 0.30          # share of operating costs that does not move with volume, when it cannot be estimated
+RONIC_SPREAD = 0.02              # return on new investment above the WACC, after the plan
+INTEREST_CAP = 0.30              # tax-deductible interest, in % of EBITDA (EU ATAD, US section 163(j))
+NOL_LIMIT = {"US GAAP": 0.80, "IFRS": 0.50}    # share of a year's profit that past losses can offset (US, France)
 BLUME_WEIGHT = 0.67              # adjusted beta = 0.67 x raw beta + 0.33 x 1
 WEAK_R2 = 0.15                   # below this R², a regression beta is considered unreliable
 FALLBACK_LOAN_MARGIN = 0.04      # leveraged-loan margin over the risk-free rate, when FRED is unavailable
@@ -124,6 +127,10 @@ class Assumptions:
     fee_amortization_years: int = 6  # financing fees are capitalised and amortised (tax-deductible)
     mip_share: float = 0.10          # management incentive plan: share of the equity gain above the hurdle
     mip_hurdle: float = 0.08         # annual return the fund keeps before management shares in the gain
+    # --- terminal reinvestment and tax rules ---
+    ronic_spread: float = RONIC_SPREAD   # return on new invested capital after the plan = WACC + this spread
+    interest_cap: float = INTEREST_CAP   # LBO: deductible interest, in % of EBITDA (0: no cap)
+    nol_limit: float = 0.80              # share of a year's taxable profit that past losses can offset
     # --- steps of the sensitivity tables and cap on multiples ---
     wacc_step: float = 0.005
     growth_step: float = 0.005
@@ -216,9 +223,36 @@ class Assumptions:
         return self.risk_free_rate + self.beta * self.equity_risk_premium + self.specific_premium
 
     @property
+    def terminal_ronic(self) -> float:
+        """Return earned on the capital invested after the plan."""
+        return self.wacc + self.ronic_spread
+
+    @property
     def wacc(self) -> float:
         return ((1 - self.debt_weight) * self.cost_of_equity
                 + self.debt_weight * self.cost_of_debt * (1 - self.tax_rate))
+
+
+def estimate_fixed_share(revenue: list[float], costs: list[float]) -> tuple[float | None, str]:
+    """Share of fixed costs measured on published years: slope of costs against revenue.
+
+    costs = fixed + slope x revenue, hence fixed share = 1 - slope x mean revenue / mean costs.
+    Returns (None, reason) when the history cannot tell: too few years, revenue too flat, or a poor fit.
+    """
+    n = len(revenue)
+    if n < 4 or min(revenue) <= 0 or min(costs) <= 0:
+        return None, "fewer than four usable fiscal years"
+    if max(revenue) / min(revenue) - 1 < 0.10:
+        return None, "revenue moved by less than 10% over the published years"
+    mr, mc = sum(revenue) / n, sum(costs) / n
+    sxx = sum((r - mr) ** 2 for r in revenue)
+    sxy = sum((r - mr) * (c - mc) for r, c in zip(revenue, costs))
+    syy = sum((c - mc) ** 2 for c in costs)
+    r2 = sxy ** 2 / (sxx * syy) if syy > 0 else 0.0
+    if r2 < 0.80:
+        return None, f"costs do not follow revenue closely enough (R² {r2:.2f})"
+    share = 1 - sxy / sxx * mr / mc
+    return _clamp(share, 0.05, 0.60), f"regression of costs on revenue over {n} fiscal years, R² {r2:.2f}"
 
 
 def _choose_beta(market: MarketInputs, settings: Settings, debt_to_equity: float, notes: dict[str, str],
@@ -290,12 +324,16 @@ def default_assumptions(company: Company, quote: Quote, market: MarketInputs,
     normal_margin = sum(margins) / len(margins)
     # Calibrated on the last twelve months, so that year 1 (the current fiscal year) reproduces LTM EBITDA.
     costs = ltm["revenue"] - ltm["ebitda_adjusted"]
-    fixed_costs = FIXED_COST_SHARE * costs / (1 + inflation)
-    variable = (1 - FIXED_COST_SHARE) * costs / ltm["revenue"]
-    notes["fixed_costs"] = (f"{FIXED_COST_SHARE:.0%} of LTM operating costs (revenue - adjusted EBITDA = "
-                            f"{costs:,.1f}), taken back one year: head office, rents, R&D... This share sets the "
-                            "operating leverage: raise it for a business with heavy fixed costs.")
-    notes["variable_cost_pct"] = (f"The other {1 - FIXED_COST_SHARE:.0%} of LTM operating costs, which move with "
+    measured, how = estimate_fixed_share(h["revenue"], [r - e for r, e in zip(h["revenue"], h["ebitda_adjusted"])])
+    fixed_share = FIXED_COST_SHARE if measured is None else measured
+    fixed_costs = fixed_share * costs / (1 + inflation)
+    variable = (1 - fixed_share) * costs / ltm["revenue"]
+    basis = (f"Convention, not a measurement: {how}." if measured is None else
+             f"Measured: {how}. Inflation blurs this measure: compare it with the cost notes of the accounts.")
+    notes["fixed_costs"] = (f"{fixed_share:.0%} of LTM operating costs (revenue - adjusted EBITDA = "
+                            f"{costs:,.1f}), taken back one year: head office, rents, R&D... {basis} This share sets "
+                            "the operating leverage.")
+    notes["variable_cost_pct"] = (f"The other {1 - fixed_share:.0%} of LTM operating costs, which move with "
                                   "revenue (materials, logistics, commissions). Year 1 then reproduces LTM EBITDA; "
                                   "afterwards the margin moves through operating leverage. Average margin of the last "
                                   f"{len(margins)} fiscal years for reference: {normal_margin:.1%}.")
@@ -335,6 +373,14 @@ def default_assumptions(company: Company, quote: Quote, market: MarketInputs,
     if market.breakeven_inflation is not None:
         notes["terminal_growth"] += (f" Market-implied 10-year inflation: {market.breakeven_inflation:.2%} "
                                      "(FRED, T10YIE).")
+
+    notes["ronic_spread"] = ("Perpetual growth has to be paid for: each year the company reinvests g / RONIC of its "
+                             "operating profit, with RONIC = WACC + this spread. 0: growth after the plan creates no "
+                             "value (most prudent). 2 points: a modest lasting advantage. Above 5: a rare franchise.")
+    notes["interest_cap"] = ("Interest deductible for tax, in % of EBITDA: 30% in the EU (ATAD) and in the US (section "
+                             "163(j)). The excess is carried forward. 0: no cap.")
+    notes["nol_limit"] = ("Share of a year's taxable profit that past losses can offset: 80% in the US, 50% in France "
+                          "above EUR 1m. Unused losses are carried forward.")
 
     other_adjustments = company.other_bridge
     notes["other_adjustments"] = "Unfunded pensions, lease liabilities, equity investments... (0 by default)."
@@ -397,7 +443,9 @@ def default_assumptions(company: Company, quote: Quote, market: MarketInputs,
     notes["mip_share"] = ("Management incentive plan (sweet equity): share of the equity gain, above the hurdle, "
                           "that goes to managers. The fund's IRR is computed after it.")
     notes["mip_hurdle"] = "Return the fund keeps before managers share in the gain (preferred return)."
-    notes["exit_multiple_delta"] = "Exit multiple = entry multiple + this delta. Zero: usual prudent assumption."
+    notes["exit_multiple_delta"] = ("Exit multiple = entry multiple + this delta. Zero is the usual convention, but it "
+                                    "assumes that the next buyer pays the same premium: the LBO sheet also shows the "
+                                    "IRR without it.")
     notes["target_irr"] = "IRR targeted by a fund: used to compute the maximum price it can pay."
     notes["valuation_date"] = "Date of the last published balance sheet: later cash flows are in the DCF."
     notes["price"] = quote.source + "."
@@ -429,5 +477,6 @@ def default_assumptions(company: Company, quote: Quote, market: MarketInputs,
         acquisition_premium=0.30, senior_leverage=5.0, senior_rate=senior_rate, senior_amortization=0.01,
         cash_sweep=1.0, sub_leverage=0.0, sub_rate=round(senior_rate + SUBORDINATED_PREMIUM, 4),
         sub_pik_rate=0.0, min_cash=min_cash, transaction_fees=0.02, financing_fees=0.025,
-        exit_multiple_delta=0.0, target_irr=0.20, target_irr_high=0.25, notes=notes,
+        exit_multiple_delta=0.0, target_irr=0.20, target_irr_high=0.25,
+        nol_limit=NOL_LIMIT.get(company.accounting, 0.80), notes=notes,
     )
